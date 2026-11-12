@@ -16,7 +16,7 @@ import time
 import uuid
 import zipfile
 
-VERSION = '1.0.1'
+VERSION = '1.0.2'
 FORMAT = 'qingbai-codex-local-v1'
 STATE = 'state_5.sqlite'
 HISTORY = 'thread_history_1.sqlite'
@@ -615,6 +615,15 @@ def account_view_status(state_path, bundle):
                 'has_account_scope':isinstance(scope,dict)}
     return {**result,'ready':True,'owner':owner,'layout':layout,'reason':'ready','message':'已读取目标电脑的当前账号视图（'+layout+'）。'}
 
+def conversation_statistics(home):
+    """Count registered conversations from this profile, not cached manifest scans."""
+    with contextlib.closing(ro(Path(home)/STATE)) as db:
+        main="source='vscode' AND thread_source IN ('user','agent_created_thread')"
+        total, chats, archived = db.execute('SELECT count(*),coalesce(sum(CASE WHEN '+main+' THEN 1 ELSE 0 END),0),coalesce(sum(CASE WHEN '+main+' AND archived!=0 THEN 1 ELSE 0 END),0) FROM threads').fetchone()
+        projects=db.execute('SELECT count(*) FROM projects').fetchone()[0]
+    return {'projects':projects,'threads':total,'main_chats':chats,'main_active':chats-archived,'main_archived':archived,'internal_threads':total-chats}
+
+
 def restore_preview(bundle, target, profile_id=None, account_state=None, mappings=()):
     bundle = Path(bundle).resolve()
     manifest = load(bundle/'manifest.json')
@@ -648,7 +657,12 @@ def restore_preview(bundle, target, profile_id=None, account_state=None, mapping
         key = 'app-server-projects-migration-by-host'
         global_state[OWNER_VALUE_PREFIX+key+':'+owner] = global_state.pop(key)
     public_status = {k:v for k,v in status.items() if k != 'owner'}
-    return {'target':str(target),'profile':pid,'source_home':entry['source_home'],
+    statistics=conversation_statistics(bundle/'profiles'/pid)
+    files=[f for f in manifest.get('files',[]) if f['path'].startswith('profiles/'+pid+'/')]
+    provenance={'tool_version':VERSION,'backup_created_at':manifest.get('created_at'),'backup_manifest_sha256':digest(bundle/'manifest.json')}
+
+    return {'target':str(target),'profile':pid,'source_home':entry['source_home'],**provenance,
+            'conversation_statistics':statistics,'backup_files':len(files),'backup_bytes':sum(f['bytes'] for f in files),
             'mode':'isolated new-directory restore; no live overwrite',**report,
             'can_restore':status['ready'] and not report['unresolved_assignment_conflicts'] and not report['unresolved_sidebar_conflicts'] and report['sidebar_account_ready'],'account_state':public_status}, global_state, assignments
 
@@ -701,6 +715,12 @@ def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
             db.commit()
         save(stage/GLOBAL,globals_)
         checks = check_databases(stage,str(target))
+        actual_statistics=conversation_statistics(stage)
+        if actual_statistics!=plan['conversation_statistics']:
+            raise DataError('恢复副本的项目和会话数量与备份不一致，已停止。')
+        restored_files=[p for p in stage.rglob('*') if p.is_file()]
+        plan.update({'conversation_statistics':actual_statistics,'statistics_verified':True,
+                     'restored_files':len(restored_files),'restored_bytes':sum(p.stat().st_size for p in restored_files)})
         plan.update({'completed_at':stamp(),'database_counts':checks,'status':'ready-for-isolated-app-test',
                      'warning':'Application UI acceptance has not been performed. Login separately in this isolated profile.'})
         save(stage/'qingbai-restore-report.json',plan)

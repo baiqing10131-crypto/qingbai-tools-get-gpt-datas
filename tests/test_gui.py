@@ -74,6 +74,12 @@ class ProfileSelectionTests(unittest.TestCase):
     def test_sidebar_problem_is_not_shown_as_account_view_failure(self):
         self.app.preview_finished({'can_restore':False,'unresolved_sidebar_conflicts':[{'reason':'conflict'}],'account_state':{'message':'ready'}})
         self.assertIn('侧栏',self.app.status.get())
+    def test_backup_icon_is_installed_and_restore_directory_hint_does_not_create_outputs(self):
+        self.assertEqual(self.root._qingbai_icon_images[-1].width(),64)
+        folder=self.base/'work'/'restored';folder.mkdir(parents=True)
+        (folder/'one').mkdir();c.save(folder/'one'/'qingbai-restore-report.json',{'status':'ready-for-isolated-app-test'})
+        self.app.refresh_hints();self.assertIn('1 个',self.app.restore_hint.get())
+        self.assertFalse(Path(self.app.target.get()).exists())
     def test_pending_mapping_cannot_be_ignored(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         self.app.mapping_enabled.set(True)
@@ -171,6 +177,10 @@ class WorkspaceAndArchiveTests(unittest.TestCase):
     def test_english_core_error_gets_chinese_summary(self):
         self.assertIn('已经存在',ui.friendly_error(c.DataError('Restore target must not exist; choose a NEW empty path')))
         self.assertIn('损坏',ui.friendly_error(__import__('zipfile').BadZipFile('bad ZIP')))
+    def test_restore_summary_distinguishes_main_archived_internal_and_assignment_counts(self):
+        result={'can_restore':True,'projects':2,'assigned_threads':7,'account_state':{'ready':True},'conversation_statistics':{'main_chats':10,'main_active':8,'main_archived':2,'internal_threads':3,'threads':13},'backup_files':20,'backup_bytes':1024}
+        text=ui.friendly_result('恢复预览',result)
+        for expected in ('主要聊天：10 条','未归档 8 条','已归档 2 条','内部会话：3 条','全部注册会话：13 条','备份文件：20 个'):self.assertIn(expected,text)
     def test_raw_field_names_do_not_leak_into_friendly_result(self):
         text=ui.friendly_result('预览',{'can_restore':False,'projects':2,'assigned_threads':3,'account_state':{'ready':True},'unresolved_assignment_conflicts':[{'candidate_project_names':['A','B']}]})
         self.assertIn('无法唯一确认',text);self.assertNotIn('can_restore',text);self.assertIn('A / B',text)

@@ -170,6 +170,13 @@ def friendly_result(label,result):
         lines.extend([('恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
                       f"项目：{result.get('projects',0)} 个；已确认项目归属的会话：{result.get('assigned_threads',0)} 条。",
                       '来源目录：'+result.get('source_home',''),'恢复到：'+result.get('target','')])
+        stats=result.get('conversation_statistics')
+        if stats is not None:
+            lines.extend([f"主要聊天：{stats['main_chats']} 条（未归档 {stats['main_active']} 条，已归档 {stats['main_archived']} 条）。",
+                          f"内部会话：{stats['internal_threads']} 条；全部注册会话：{stats['threads']} 条。",
+                          '归档包含在主要聊天中；内部会话不等于用户对话，项目归属数也不是全部对话数。'])
+        if 'backup_files' in result:lines.append(f"本来源备份文件：{result['backup_files']} 个，{size_text(result['backup_bytes'])}。")
+        if result.get('statistics_verified'):lines.append(f"恢复后项目与会话数量核对通过；恢复内容文件 {result['restored_files']} 个，{size_text(result['restored_bytes'])}（不含恢复报告）。")
         account=result.get('account_state',{})
         lines.append('账号视图：'+('已识别。' if account.get('ready') else account.get('message','尚未识别。')))
         unresolved=result.get('unresolved_assignment_conflicts',[])

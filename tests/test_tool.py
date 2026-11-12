@@ -79,6 +79,18 @@ class ArchiveTests(unittest.TestCase):
         (self.home/'secrets').mkdir();(self.home/'secrets/private').write_text('DO-NOT-EXPORT')
     def backup(self):
         with contextlib.redirect_stdout(__import__('io').StringIO()):return c.export([self.home],self.bundle)
+    def test_restore_statistics_use_database_and_verify_completed_copy(self):
+        with write_db(self.home/c.STATE) as db:db.execute('UPDATE threads SET archived=1')
+        self.backup()
+        manifest=c.load(self.bundle/'manifest.json');manifest['profiles'][0]['scan']['main_chats']=999
+        c.save(self.bundle/'manifest.json',manifest)
+        before=c.restore_preview(self.bundle,self.target,account_state=self.account)[0]
+        self.assertEqual(before['conversation_statistics'],{'projects':2,'threads':1,'main_chats':1,'main_active':0,'main_archived':1,'internal_threads':0})
+        self.assertFalse(self.target.exists())
+        after=c.restore(self.bundle,self.target,account_state=self.account)
+        self.assertEqual(before['conversation_statistics'],after['conversation_statistics'])
+        self.assertTrue(after['statistics_verified']);self.assertGreater(after['restored_files'],0)
+        self.assertEqual(after['backup_manifest_sha256'],c.digest(self.bundle/'manifest.json'))
     def sidebar_source(self):
         gs=c.load(self.home/c.GLOBAL)
         gs.setdefault('electron-persisted-atom-state',{})['sidebar-custom-sections-v3']={'source-slot':{'sections':[{'id':'custom-one','name':'资料分组','itemKeys':['codex:project:legacy2'],'hostSectionIds':{'local':'native-section'}}],'collapsedSectionIds':[],'sectionOrder':['custom:custom-one']}}

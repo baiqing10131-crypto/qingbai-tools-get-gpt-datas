@@ -33,6 +33,8 @@ def self_test():
         app = App(root,settings_path=BASE/'validation'/'selftest-unused-settings.json',workspace_dir=BASE/'validation'/'selftest-work',auto_discover=False)
         root.update_idletasks()
         assert len(app.pages.tabs()) == 2
+        assert root._qingbai_icon_images[-1].width()==64
+        assert (BASE/'app.ico').is_file()
         assert str(app.restore_button.cget('state')) == 'disabled'
         assert root.title() == '清柏 · Codex 本地记录备份'
         tcl_path = Path(root.tk.eval('info library')).resolve()

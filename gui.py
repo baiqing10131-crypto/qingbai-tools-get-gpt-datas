@@ -11,6 +11,7 @@ import traceback
 from fs_paths import Path
 import codex_data as core
 import ui_support as ui
+import app_icon
 
 BASE=Path(__file__).resolve().parent
 
@@ -40,9 +41,10 @@ class App:
         self.account_choice=tk.StringVar();self.profile=tk.StringVar()
         self.mapping_enabled=tk.BooleanVar(value=False);self.old_path=tk.StringVar();self.new_path=tk.StringVar()
         self.status=tk.StringVar(value='就绪。先选择工作目录，再进入备份或恢复。')
-        self.zip_hint=tk.StringVar();self.backup_hint=tk.StringVar();self.profile_hint=tk.StringVar()
+        self.zip_hint=tk.StringVar();self.backup_hint=tk.StringVar();self.profile_hint=tk.StringVar();self.restore_hint=tk.StringVar()
         self.profile_single=tk.StringVar(value='请先选择一份完整备份。')
         self.account_path=tk.StringVar();self.advanced=tk.BooleanVar(value=False)
+        app_icon.install(root,BASE)
         root.title('清柏 · Codex 本地记录备份');root.geometry('1120x900');root.minsize(960,720)
         self.frame=ttk.Frame(root,padding=14);self.frame.pack(fill='both',expand=True)
         header=ttk.Frame(self.frame);header.pack(fill='x')
@@ -159,6 +161,7 @@ class App:
         ttk.Label(box,textvariable=self.account_path,wraplength=890).pack(anchor='w',pady=3)
         box=self.step(parent,'④ 设置恢复后的数据目录','可以修改。必须是尚不存在的新目录；不要提前创建，不要选原来的 .codex 或已有实例。')
         self.path_row(box,self.target,self.choose_target)
+        ttk.Label(box,textvariable=self.restore_hint,wraplength=890,foreground='#555555').pack(anchor='w')
         box=self.step(parent,'⑤ 项目代码位置是否改变','代码位置没变，或暂时只查看聊天时，不用填写。路径映射只更新项目的代码位置，不搬代码、不补聊天。')
         checkbox=ttk.Checkbutton(box,text='代码位置改变，需要填写旧路径和新路径',variable=self.mapping_enabled,command=self.show_mapping)
         checkbox.pack(anchor='w');self.inputs.append(checkbox)
@@ -205,6 +208,10 @@ class App:
         self.backup_hint.set('新备份保存到：'+str(self.paths()['backups'])+'\n当前用于校验、打包和恢复的备份：'+(self.bundle.get() or '尚未选择'))
         self.zip_hint.set('ZIP 默认保存到：'+str(self.paths()['archives'])+'\n打包生成一个 .zip 和一个同名 .zip.sha256 文件，校验文件不是第二个压缩包。')
         self.account_path.set('账号视图文件：'+self.account.get())
+        folder=self.paths()['restored']
+        try:count=sum(1 for p in folder.iterdir() if p.is_dir() and (p/'qingbai-restore-report.json').is_file()) if folder.is_dir() else 0
+        except OSError:count='无法读取'
+        self.restore_hint.set(f'此工作目录已有恢复副本：{count} 个。预览不创建目录；每次恢复生成独立副本，旧目录保留，不自动清理。')
     def open_folder(self,path):
         path=Path(path)
         if not path.is_dir():
@@ -476,7 +483,7 @@ class App:
             args=self.options()
             if self.signature(args)!=self._last_preview:raise core.DataError('恢复设置尚未通过预览，请先点击“恢复预览”。')
         except (OSError,ValueError,core.DataError) as e:self.show_error(str(e));return
-        self.invalidate_preview();self.task('恢复到新目录',lambda:core.restore(*args))
+        self.invalidate_preview();self.task('恢复到新目录',lambda:core.restore(*args),lambda r:self.refresh_hints())
     def unpack(self):
         if self.busy:return
         archive=filedialog.askopenfilename(title='选择数据备份 ZIP（不要选择工具便携包）',filetypes=[('ZIP 备份','*.zip')])
