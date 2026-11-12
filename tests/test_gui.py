@@ -1,41 +1,170 @@
-import unittest,tempfile,sys
+import unittest,tempfile,time,json,threading
 from pathlib import Path
 from unittest.mock import patch
 import portable_start
 import tkinter as tk
 import codex_data as c
 import gui
+import ui_support as ui
+
 
 class ProfileSelectionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-profile-ui-')
-        self.base=Path(self.tmp.name)
+        self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-profile-ui-');self.base=Path(self.tmp.name)
         self.base_patch=patch.object(gui,'BASE',self.base);self.base_patch.start()
-        self.root=tk.Tk();self.root.withdraw();self.app=gui.App(self.root)
+        self.discover_patch=patch.object(c,'discover',return_value=[]);self.discover_patch.start()
+        self.root=tk.Tk();self.root.withdraw()
+        self.app=gui.App(self.root,settings_path=self.base/'settings.json',workspace_dir=self.base/'work',auto_discover=False)
     def tearDown(self):
-        self.root.destroy();self.base_patch.stop();self.tmp.cleanup()
+        self.root.destroy();self.discover_patch.stop();self.base_patch.stop();self.tmp.cleanup()
     def bundle(self,name,profiles):
         path=self.base/name;path.mkdir()
         c.save(path/'manifest.json',{'format':c.FORMAT,'status':'complete','profiles':[{'id':pid,'source_home':home} for pid,home in profiles]})
         return path
-    def test_single_profile_auto_selected(self):
+    def test_single_profile_auto_selected_without_dropdown(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         self.assertEqual(self.app.options()[2],'profile-001')
+        self.assertEqual(self.app.profile_choice.winfo_manager(),'')
+        self.assertIn('C:/source',self.app.profile_single.get())
     def test_multiple_profiles_require_explicit_selection(self):
         p=self.bundle('many',[('profile-001','C:/default'),('profile-002','D:/instance')]);self.app.use_bundle({'bundle':str(p)})
         with self.assertRaises(c.DataError):self.app.options()
-        self.app.select_profile('profile-002')
-        self.assertEqual(self.app.options()[2],'profile-002')
-        self.assertEqual(len(self.app.buttons),7)
+        self.app.select_profile('profile-002');self.assertEqual(self.app.options()[2],'profile-002')
+        self.assertEqual(len(self.app.pages.tabs()),2)
     def test_switching_bundle_does_not_reuse_other_source_choice(self):
         profiles=[('profile-001','C:/one'),('profile-002','D:/two')]
         a=self.bundle('a',profiles);b=self.bundle('b',profiles)
-        self.app.use_bundle({'bundle':str(a)});self.app.select_profile('profile-002')
-        self.app.use_bundle({'bundle':str(b)})
+        self.app.use_bundle({'bundle':str(a)});self.app.select_profile('profile-002');self.app.use_bundle({'bundle':str(b)})
         with self.assertRaises(c.DataError):self.app.options()
     def test_conflict_status_is_not_misreported_as_account_failure(self):
         self.app.preview_finished({'can_restore':False,'unresolved_assignment_conflicts':[{'thread_id':'t'}],'account_state':{'message':'account ready'}})
-        self.assertIn('项目归属',self.app.status.get())
-        self.assertNotIn('account ready',self.app.status.get())
+        self.assertIn('项目归属',self.app.status.get());self.assertNotIn('account ready',self.app.status.get())
+    def test_no_sources_must_not_silently_export_all(self):
+        with self.assertRaises(c.DataError):self.app.sources()
+        self.app.insert_source({'name':'one','path':str(self.base/'one')});self.app.insert_source({'name':'two','path':str(self.base/'two')})
+        self.assertEqual(len(self.app.sources()),2)
+        self.app.toggle_iid(self.app.sources_tree.get_children()[0]);self.assertEqual(self.app.sources(),[self.base/'two'])
+        self.app.select_sources(False)
+        with self.assertRaises(c.DataError):self.app.sources()
+    def test_working_outputs_are_independent_of_tool_location(self):
+        self.assertEqual(Path(self.app.target.get()).parent,self.base/'work'/'restored')
+        self.assertIn(str(self.base/'work'/'archives'),self.app.zip_hint.get())
+        self.assertFalse((self.base/'work').exists())
+    def test_changing_restore_parameters_invalidates_preview(self):
+        p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
+        sig=self.app.signature(self.app.options());self.app.preview_finished({'can_restore':True},sig)
+        self.assertEqual(str(self.app.restore_button.cget('state')),'normal')
+        self.app.target.set(str(self.base/'new-target'))
+        self.assertEqual(str(self.app.restore_button.cget('state')),'disabled')
+        with patch.object(gui.messagebox,'showerror') as dialog,patch.object(c,'restore') as restore:
+            self.app.restore();dialog.assert_called_once();restore.assert_not_called()
+    def test_account_view_file_change_requires_new_preview(self):
+        p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
+        account=self.base/'account.json';c.save(account,{c.SCOPE:{'owner':'first'}});self.app.account.set(str(account))
+        self.app.preview_finished({'can_restore':True},self.app.signature(self.app.options()))
+        c.save(account,{c.SCOPE:{'owner':'changed-account-identity'}})
+        with patch.object(gui.messagebox,'showerror') as dialog,patch.object(c,'restore') as restore:
+            self.app.restore();dialog.assert_called_once();restore.assert_not_called()
+    def test_pending_mapping_cannot_be_ignored(self):
+        p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
+        self.app.mapping_enabled.set(True)
+        with self.assertRaises(c.DataError):self.app.options()
+        self.app.old_path.set(str(self.base/'old'));self.app.new_path.set(str(self.base/'new'));self.app.add_mapping()
+        self.assertEqual(len(self.app.options()[4]),1)
+        self.app.old_path.set(str(self.base/'pending'))
+        with self.assertRaises(c.DataError):self.app.options()
+        self.app.mapping_enabled.set(False);self.assertEqual(self.app.options()[4],[])
+    def wait_task(self):
+        until=time.monotonic()+20
+        while self.app.busy and time.monotonic()<until:self.root.update();time.sleep(.01)
+        self.assertFalse(self.app.busy,'worker timed out');self.root.update()
+    def test_busy_guard_prevents_second_background_job(self):
+        entered=threading.Event();release=threading.Event();calls=[]
+        def work():
+            calls.append('one');entered.set();release.wait(5);return {'files':1}
+        try:
+            self.app.task('test',work);self.assertTrue(entered.wait(2))
+            self.app.task('second',lambda:calls.append('two'));self.assertEqual(calls,['one'])
+        finally:release.set();self.wait_task()
+    def test_friendly_results_and_original_details_are_separate(self):
+        self.app.task('盘点',lambda:[{'home':'D:/one','projects':2,'main_chats':3,'main_archived':1,'internal_threads':4}]);self.wait_task()
+        self.assertIn('主要聊天 3 条',self.app.friendly.get('1.0','end'))
+        self.assertIn('"main_chats": 3',self.app.log.get('1.0','end'))
+    def test_gui_synthetic_backup_pack_unpack_preview_restore(self):
+        from test_tool import ArchiveTests
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            self.app.insert_source({'name':'synthetic','path':str(fixture.home)})
+            self.app.scan();self.wait_task();self.app.export();self.wait_task()
+            bundle=Path(self.app.bundle.get());self.assertEqual(bundle.parent,self.base/'work'/'backups')
+            self.app.pack();self.wait_task();archive=Path(self.app._last_zip)
+            self.app.pack();self.wait_task();self.assertEqual(self.app._last_zip,str(archive))
+            self.assertEqual(len(list(archive.parent.glob('*.zip'))),1)
+            with patch.object(gui.filedialog,'askopenfilename',return_value=str(archive)):
+                self.app.unpack();self.wait_task()
+            self.assertEqual(Path(self.app.bundle.get()).parent,self.base/'work'/'unpacked')
+            self.app.account.set(str(fixture.account));self.app.preview();self.wait_task()
+            self.assertEqual(str(self.app.restore_button.cget('state')),'normal')
+            self.app.restore();self.wait_task();target=Path(self.app.target.get())
+            self.assertTrue((target/c.STATE).is_file());self.assertFalse((target/'auth.json').exists())
+            self.assertEqual(c.load(target/c.GLOBAL)[c.SCOPE]['owner'],'target-personal-owner')
+            self.assertIn('Cockpit',self.app.friendly.get('1.0','end'))
+        finally:fixture.tearDown()
+
+
+class WorkspaceAndArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-ui-model-');self.base=Path(self.tmp.name)
+    def tearDown(self):self.tmp.cleanup()
+    def test_workspace_is_remembered_across_tool_versions(self):
+        settings=self.base/'settings.json';work=self.base/'shared-work'
+        ui.write_workspace(settings,work)
+        self.assertEqual(ui.read_workspace(settings),work)
+        self.assertFalse(work.exists())
+    def test_workspace_rejects_live_directory_and_preserves_settings(self):
+        settings=self.base/'settings.json';live=self.base/'live'
+        ui.write_workspace(settings,self.base/'safe');before=settings.read_bytes()
+        with self.assertRaises(c.DataError):ui.write_workspace(settings,live/'sub',[live])
+        self.assertEqual(settings.read_bytes(),before)
+    def test_registered_restore_under_workspace_does_not_prevent_reusing_workspace(self):
+        work=self.base/'work';live=work/'restored'/'registered-instance'
+        ui.write_workspace(self.base/'settings.json',work,[live])
+        with self.assertRaises(c.DataError):ui.ensure_output_location(live/'nested',[live])
+    def test_corrupt_settings_are_preserved(self):
+        settings=self.base/'settings.json';settings.write_text('bad-json')
+        with self.assertRaises(c.DataError):ui.read_workspace(settings)
+        self.assertEqual(settings.read_text(),'bad-json')
+    def test_repeated_pack_reuses_verified_zip_and_explicit_copy_preserves_previous(self):
+        from test_tool import ArchiveTests
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            fixture.backup();archives=self.base/'archives'
+            first=ui.pack_backup(fixture.bundle,archives);original=c.digest(first['zip'])
+            second=ui.pack_backup(fixture.bundle,archives)
+            self.assertTrue(second['reused']);self.assertEqual(first['zip'],second['zip'])
+            third=ui.pack_backup(fixture.bundle,archives,force=True)
+            self.assertNotEqual(first['zip'],third['zip']);self.assertEqual(c.digest(first['zip']),original)
+            self.assertEqual(len(list(archives.glob('*.zip'))),2)
+            for sidecar in archives.glob('*.zip.sha256'):sidecar.write_text('0'*64+'  wrong.zip')
+            with self.assertRaises(c.DataError):ui.pack_backup(fixture.bundle,archives)
+        finally:fixture.tearDown()
+    def test_parallel_pack_lock_stops_second_attempt(self):
+        from test_tool import ArchiveTests
+        import hashlib
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            fixture.backup();archives=self.base/'archives';archives.mkdir()
+            identity=hashlib.sha256((fixture.bundle/'manifest.json').read_bytes()).hexdigest()
+            lock=archives/('.pack-'+identity+'.lock');lock.write_text('synthetic-existing-task')
+            with self.assertRaises(c.DataError):ui.pack_backup(fixture.bundle,archives)
+            self.assertEqual(lock.read_text(),'synthetic-existing-task');self.assertFalse(list(archives.glob('*.zip')))
+        finally:fixture.tearDown()
+    def test_english_core_error_gets_chinese_summary(self):
+        self.assertIn('已经存在',ui.friendly_error(c.DataError('Restore target must not exist; choose a NEW empty path')))
+        self.assertIn('损坏',ui.friendly_error(__import__('zipfile').BadZipFile('bad ZIP')))
+    def test_raw_field_names_do_not_leak_into_friendly_result(self):
+        text=ui.friendly_result('预览',{'can_restore':False,'projects':2,'assigned_threads':3,'account_state':{'ready':True},'unresolved_assignment_conflicts':[{'candidate_project_names':['A','B']}]})
+        self.assertIn('无法唯一确认',text);self.assertNotIn('can_restore',text);self.assertIn('A / B',text)
+
 
 if __name__=='__main__':unittest.main()

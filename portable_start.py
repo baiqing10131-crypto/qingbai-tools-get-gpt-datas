@@ -30,9 +30,10 @@ def self_test():
     root = tk.Tk()
     try:
         root.withdraw()
-        app = App(root)
+        app = App(root,settings_path=BASE/'validation'/'selftest-unused-settings.json',workspace_dir=BASE/'validation'/'selftest-work',auto_discover=False)
         root.update_idletasks()
-        assert len(app.buttons) == 7
+        assert len(app.pages.tabs()) == 2
+        assert str(app.restore_button.cget('state')) == 'disabled'
         assert root.title() == '清柏 · Codex 本地记录备份'
         tcl_path = Path(root.tk.eval('info library')).resolve()
         assert tcl_path.is_relative_to(RUNTIME), 'Tcl escaped private runtime'
@@ -48,7 +49,7 @@ def self_test():
             'executable':str(Path(sys.executable).resolve()),'app_directory':str(BASE),
             'isolated':bool(sys.flags.isolated),'import_paths':sys.path,
             'tcl_library':str(tcl_path),'tk_library':str(tk_path),
-            'gui_actions':7,'zstandard_roundtrip':True,'sqlite':sqlite3.sqlite_version,
+            'gui_actions':len(app.buttons),'workflow_pages':2,'zstandard_roundtrip':True,'sqlite':sqlite3.sqlite_version,
             'live_codex_read_or_write':False}
 
 def main():
@@ -59,6 +60,7 @@ def main():
     parser.add_argument('--target')
     parser.add_argument('--account-state')
     parser.add_argument('--profile')
+    parser.add_argument('--workspace',help='Use a workspace for this launch without changing saved settings')
     args=parser.parse_args()
     if args.self_test:
         result=self_test()
@@ -73,7 +75,7 @@ def main():
     import tkinter as tk
     from gui import App
     root=tk.Tk()
-    app=App(root)
+    app=App(root,workspace_dir=args.workspace)
     if args.bundle:app.use_bundle({'bundle':args.bundle})
     if args.profile:app.select_profile(args.profile)
     if args.target:app.target.set(args.target)

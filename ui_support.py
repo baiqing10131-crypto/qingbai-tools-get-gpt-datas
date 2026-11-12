@@ -1,0 +1,212 @@
+"""Local UI settings, source labels, summaries and non-overwriting ZIP reuse."""
+import datetime
+import json
+import os
+import uuid
+import zipfile
+from fs_paths import Path
+import codex_data as core
+
+
+def settings_file():
+    return Path(os.environ.get('LOCALAPPDATA', str(Path.home()/'.config')))/'QingbaiCodexBackup'/'settings.json'
+
+
+def default_workspace():
+    return Path.home()/'Documents'/'QingbaiCodexBackups'
+
+
+def workspace_paths(root):
+    root = Path(root).expanduser().resolve()
+    return {name:root/name for name in ('backups','archives','unpacked','restored')}
+
+
+def read_workspace(config):
+    config = Path(config)
+    if not config.exists():
+        return default_workspace()
+    try:
+        value = core.load(config)
+        root = value.get('workspace') if isinstance(value,dict) else None
+        if not isinstance(root,str) or not Path(root).is_absolute():
+            raise ValueError('工作目录必须是完整路径')
+        return Path(root).resolve()
+    except (OSError,ValueError) as error:
+        raise core.DataError('工作目录设置无法读取，请重新选择工作目录。原设置已保留。 '+str(error))
+
+
+def ensure_output_location(path, protected):
+    path = Path(path).expanduser().resolve()
+    if path == Path(path.anchor):
+        raise core.DataError('不能把磁盘根目录作为输出位置，请选择专用文件夹。')
+    if any(core.within(path,p) or core.within(p,path) for p in protected):
+        raise core.DataError('输出位置与正在使用的 Codex 数据目录重叠，请选择其他位置。')
+    return path
+
+
+def write_workspace(config, root, protected=()):
+    root = Path(root).expanduser().resolve()
+    if root == Path(root.anchor) or any(core.within(root,p) for p in protected):
+        raise core.DataError('工作目录不能放在正在使用的 Codex 数据目录内，也不能是磁盘根目录。')
+    for path in workspace_paths(root).values():
+        if any(core.within(path,p) for p in protected):
+            raise core.DataError('工作子目录不能位于正在使用的 Codex 数据目录内。')
+    config = Path(config)
+    ensure_output_location(config,protected)
+    if config.is_symlink():
+        raise core.DataError('设置文件不能是符号链接。')
+    config.parent.mkdir(parents=True,exist_ok=True)
+    stage=config.with_name(config.name+'.partial-'+uuid.uuid4().hex[:8])
+    try:
+        core.save(stage,{'format':'qingbai-codex-ui-v1','workspace':str(root)})
+        stage.replace(config)
+    finally:
+        if stage.exists():stage.unlink()
+    return root
+
+
+def new_output(parent, prefix):
+    return Path(parent)/(prefix+'-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])
+
+
+def source_choices():
+    try:homes=core.discover()
+    except (OSError,ValueError,TypeError,AttributeError) as error:
+        raise core.DataError('本机实例配置不完整，请检查 Cockpit 实例配置。'+str(error))
+    names={str((Path.home()/'.codex').resolve()):'默认实例'}
+    for directory in ('.antigravity_cockpit','.cockpit_tools'):
+        config=Path.home()/directory/'codex_instances.json'
+        if not config.exists():continue
+        data=core.load(config)
+        if not isinstance(data,dict) or not isinstance(data.get('instances',[]),list):
+            raise core.DataError('Cockpit 实例配置格式不完整：'+str(config))
+        for item in data.get('instances',[]):
+            if not isinstance(item,dict):raise core.DataError('Cockpit 实例条目格式不完整：'+str(config))
+            value=item.get('userDataDir') or item.get('dataDir') or item.get('data_dir')
+            if value:
+                names[str(Path(value).expanduser().resolve())]=item.get('name') or 'Cockpit 实例'
+    return [{'name':names.get(str(p),'Codex 实例'),'path':str(p)} for p in homes]
+
+
+def backup_manifest(bundle):
+    m=core.load(Path(bundle)/'manifest.json')
+    if not isinstance(m,dict) or m.get('format')!=core.FORMAT or m.get('status')!='complete':
+        raise core.DataError('请选择已导出或已解包的完整备份目录，里面应有 manifest.json。')
+    return m
+
+
+def pack_backup(bundle, archives, protected=(), force=False):
+    """Serialize pack attempts for this snapshot; reuse only fully verified ZIPs."""
+    bundle=Path(bundle).resolve();archives=ensure_output_location(archives,protected)
+    if core.within(archives,bundle) or core.within(bundle,archives):
+        raise core.DataError('ZIP 保存目录必须与备份数据目录分开。')
+    core.verify(bundle)
+    manifest=(bundle/'manifest.json').read_bytes()
+    import hashlib
+    identity=hashlib.sha256(manifest).hexdigest()
+    archives.mkdir(parents=True,exist_ok=True)
+    lock=archives/('.pack-'+identity+'.lock')
+    try:
+        stream=lock.open('x',encoding='utf-8')
+    except FileExistsError:
+        raise core.DataError('这份备份已有打包任务，或上次打包意外中断留下锁文件。请先确认没有打包任务；不要连续点击。锁文件：'+str(lock))
+    try:
+        with stream:stream.write(str(os.getpid()))
+        if not force:
+            roots=list(dict.fromkeys((archives,bundle.parent)))
+            for folder in roots:
+                for archive in sorted(folder.glob('*.zip'),reverse=True):
+                    try:
+                        with zipfile.ZipFile(archive) as z:
+                            matches=z.read('manifest.json')==manifest
+                    except (OSError,ValueError,KeyError,zipfile.BadZipFile):
+                        continue
+                    if not matches:continue
+                    core.emit('Checking existing ZIP: '+str(archive))
+                    checks=core.verify_zip(archive)
+                    checksum=core.digest(archive)
+                    sidecar=archive.with_name(archive.name+'.sha256')
+                    if not sidecar.is_file():
+                        raise core.DataError('找到已有 ZIP，但缺少同名 .sha256 文件。请保留原文件，使用“另打包一份”。路径：'+str(archive))
+                    words=sidecar.read_text('utf-8-sig').split()
+                    if not words or words[0].lower()!=checksum:
+                        raise core.DataError('已有 ZIP 的校验文件不匹配，请保留原文件，检查后使用“另打包一份”。路径：'+str(archive))
+                    return {'zip':str(archive),'bytes':archive.stat().st_size,'sha256':checksum,'zip_checks':checks,'reused':True}
+        output=new_output(archives,bundle.name)
+        output=output.with_name(output.name+'.zip')
+        return {**core.pack(bundle,output),'reused':False}
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def size_text(value):
+    value=float(value)
+    for unit in ('B','KB','MB','GB','TB'):
+        if value<1024 or unit=='TB':return f'{value:,.1f} {unit}'
+        value/=1024
+
+
+def friendly_result(label,result):
+    lines=[label+'完成。']
+    def profiles(items):
+        for index,p in enumerate(items,1):
+            scan=p.get('scan',p)
+            lines.extend([f'来源 {index}：'+str(p.get('source_home',scan.get('home',''))),
+                          f"项目 {scan.get('projects','—')} 个；主要聊天 {scan.get('main_chats','—')} 条（其中归档 {scan.get('main_archived','—')} 条）；内部会话 {scan.get('internal_threads','—')} 条。"])
+    if isinstance(result,list):
+        profiles(result)
+        lines.append('归档包含在主要聊天中；多个来源的记录可能重复，不作为去重后的聊天总数。')
+        return '\n'.join(lines)
+    if not isinstance(result,dict):return '\n'.join(lines)
+    if 'profiles' in result:profiles(result['profiles'])
+    if 'files' in result:lines.append('文件数：'+str(result['files']))
+    if 'bytes' in result:lines.append('数据大小：'+size_text(result['bytes']))
+    if 'bundle' in result:lines.append('备份目录：'+result['bundle'])
+    if 'zip' in result:
+        lines.extend(['已校验并使用已有压缩包，没有重复生成。' if result.get('reused') else '已生成一个 ZIP 和一个 .sha256 校验文件。',
+                      'ZIP：'+result['zip'],'校验文件：'+result['zip']+'.sha256','下一步：把 ZIP、校验文件和工具便携包带到目标电脑。'])
+    if 'checksums' in result:lines.append('文件校验和完整历史链校验均已通过。')
+    if 'can_restore' in result:
+        lines.extend([('恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
+                      f"项目：{result.get('projects',0)} 个；已确认项目归属的会话：{result.get('assigned_threads',0)} 条。",
+                      '来源目录：'+result.get('source_home',''),'恢复到：'+result.get('target','')])
+        account=result.get('account_state',{})
+        lines.append('账号视图：'+('已识别。' if account.get('ready') else account.get('message','尚未识别。')))
+        unresolved=result.get('unresolved_assignment_conflicts',[])
+        resolved=result.get('resolved_assignment_conflicts',[])
+        if resolved:lines.append(f'已根据保存的分组与工作区证据确认 {len(resolved)} 处项目归属。')
+        if unresolved:
+            lines.append(f'仍有 {len(unresolved)} 处项目归属无法唯一确认，已禁止恢复。')
+            for item in unresolved[:10]:lines.append('涉及项目：'+' / '.join(item.get('candidate_project_names',[])))
+        if result.get('cloud_backed_projects_as_local_copies'):lines.append('含原云端关联的项目将恢复为本地副本，不迁移云端账号关系。')
+    if result.get('status')=='ready-for-isolated-app-test':
+        lines.extend(['副本恢复与数据校验完成。下一步在 Cockpit 添加实例：',
+                      '① 初始化方式：使用已存在目录。','② 实例目录：'+result['target'],
+                      '③ 选择与账号视图一致的个人账号，关闭自动同步。','④ 从该实例打开 Codex，核对项目与聊天；保留原数据和备份。'])
+    return '\n'.join(lines)
+
+
+def friendly_error(error):
+    text=str(error)
+    translations=(
+        ('Restore target must not exist','恢复目录已经存在，请换一个尚不存在的新目录名。'),
+        ('Live/source Codex homes','恢复位置与正在使用的实例或来源目录重叠，请选择其他新目录。'),
+        ('Restore target must be separate','恢复目录必须与备份目录分开。'),
+        ('Export needs a new directory','备份位置已存在或与来源重叠，请选择其他工作目录。'),
+        ('No Codex source homes','没有发现可备份的数据目录，请手动添加或重新发现。'),
+        ('Unrecognized database version','Codex 数据库结构与工具不兼容，已停止，需先检查适配。'),
+        ('Source kept changing','来源数据在备份期间持续变化，请退出相关 Codex 实例后重新导出。'),
+        ('Checksum mismatch','备份文件校验未通过，请保留原备份并查看原始详情中的文件路径。'),
+        ('ZIP checksum mismatch','ZIP 内的文件校验未通过，请保留原文件并查看原始详情。'),
+        ('Unsupported or incomplete','备份格式不受支持或备份尚未完成，请选择完整的数据备份。'),
+        ('Invalid bundle','所选目录不是完整的数据备份，请选择含 manifest.json 的备份目录。'),
+        ('ZIP manifest is missing','所选 ZIP 没有数据备份清单，请确认没有误选工具便携包。'),
+        ('Extraction target must not exist','解包目录已存在，请重新选择备份并解包。'),
+    )
+    for prefix,message in translations:
+        if text.startswith(prefix):return message
+    if isinstance(error,FileNotFoundError):return '找不到所需的文件或目录：'+str(error.filename or '请查看原始详情中的路径。')
+    if isinstance(error,PermissionError):return '无法访问文件或目录，请检查文件权限和是否被其他程序占用。路径：'+str(error.filename or '见原始详情。')
+    if isinstance(error,zipfile.BadZipFile):return 'ZIP 无法读取或内容损坏，请重新核对并复制数据 ZIP。原文件已保留。'
+    if any('\u4e00'<=ch<='\u9fff' for ch in text):return text
+    return '操作未完成，原始数据未被替换。请在“原始详情”查看具体错误，确认备份完整及磁盘空间足够后重试。'
