@@ -1,0 +1,98 @@
+"""Launch the GUI with the private runtime, or perform an offline startup check."""
+import argparse
+import ctypes
+import json
+import os
+from pathlib import Path
+import sys
+import traceback
+
+BASE = Path(__file__).resolve().parent
+RUNTIME = Path(sys.executable).resolve().parent
+sys.dont_write_bytecode = True
+# Pin Tcl/Tk to this interpreter; ignore settings inherited from other software.
+os.environ['TCL_LIBRARY'] = str(RUNTIME/'tcl'/'tcl8.6')
+os.environ['TK_LIBRARY'] = str(RUNTIME/'tcl'/'tk8.6')
+
+def self_test():
+    import hashlib
+    import sqlite3
+    import tempfile
+    import tkinter as tk
+    from compression import zstd
+    import codex_data as core
+    from gui import App
+    text = '清柏便携运行环境校验'.encode('utf-8')
+    assert zstd.decompress(zstd.compress(text)) == text
+    with sqlite3.connect(':memory:') as db:
+        assert db.execute('SELECT 1').fetchone()[0] == 1
+    db.close()
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        app = App(root)
+        root.update_idletasks()
+        assert len(app.buttons) == 7
+        assert root.title() == '清柏 · Codex 本地记录备份'
+        tcl_path = Path(root.tk.eval('info library')).resolve()
+        assert tcl_path.is_relative_to(RUNTIME), 'Tcl escaped private runtime'
+        tk_path = Path(root.tk.eval('set tk_library')).resolve()
+        assert tk_path.is_relative_to(RUNTIME), 'Tk escaped private runtime'
+    finally:
+        root.destroy()
+    root_path = BASE.resolve()
+    for path in sys.path:
+        resolved = Path(path).resolve()
+        assert resolved.is_relative_to(RUNTIME) or resolved == root_path, 'Unexpected import path: '+path
+    return {'status':'passed','python':sys.version.split()[0], 'tool_version':core.VERSION,
+            'executable':str(Path(sys.executable).resolve()),'app_directory':str(BASE),
+            'isolated':bool(sys.flags.isolated),'import_paths':sys.path,
+            'tcl_library':str(tcl_path),'tk_library':str(tk_path),
+            'gui_actions':7,'zstandard_roundtrip':True,'sqlite':sqlite3.sqlite_version,
+            'live_codex_read_or_write':False}
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--self-test',action='store_true')
+    parser.add_argument('--report')
+    parser.add_argument('--bundle')
+    parser.add_argument('--target')
+    parser.add_argument('--account-state')
+    parser.add_argument('--profile')
+    args=parser.parse_args()
+    if args.self_test:
+        result=self_test()
+        data=json.dumps(result,ensure_ascii=False,indent=2)+'\n'
+        if args.report:
+            path=Path(args.report)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(data,encoding='utf-8')
+        if sys.stdout is not None:
+            print(data)
+        return
+    import tkinter as tk
+    from gui import App
+    root=tk.Tk()
+    app=App(root)
+    if args.bundle:app.use_bundle({'bundle':args.bundle})
+    if args.profile:app.select_profile(args.profile)
+    if args.target:app.target.set(args.target)
+    if args.account_state:app.account.set(args.account_state)
+    root.mainloop()
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception:
+        detail=traceback.format_exc()
+        try:
+            folder=BASE/'logs';folder.mkdir(exist_ok=True)
+            with (folder/'startup-errors.log').open('a',encoding='utf-8') as stream:
+                stream.write(detail+'\n')
+        except OSError:
+            pass
+        if '--self-test' in sys.argv:
+            if sys.stderr is not None:print(detail,file=sys.stderr)
+        else:
+            ctypes.windll.user32.MessageBoxW(None,'工具未能启动，请查看 logs/startup-errors.log。\n\n'+detail,'清柏 Codex 备份工具',0x10)
+        raise SystemExit(1)
