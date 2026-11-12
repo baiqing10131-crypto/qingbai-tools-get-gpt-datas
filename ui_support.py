@@ -178,6 +178,11 @@ def friendly_result(label,result):
         if unresolved:
             lines.append(f'仍有 {len(unresolved)} 处项目归属无法唯一确认，已禁止恢复。')
             for item in unresolved[:10]:lines.append('涉及项目：'+' / '.join(item.get('candidate_project_names',[])))
+        if result.get('sidebar_sections'):
+            lines.append(f"侧栏分组：{result['sidebar_sections']} 个；已确认的成员：{result.get('sidebar_items',0)} 项。")
+        if result.get('sidebar_account_ready') is False:lines.append(result.get('sidebar_message','尚未识别侧栏账号标记。'))
+        if result.get('unresolved_sidebar_conflicts'):lines.append('侧栏分组成员关系有冲突，暂不恢复；详细记录见原始详情。')
+        if result.get('sidebar_unavailable_items'):lines.append(f"另有 {len(result['sidebar_unavailable_items'])} 项不在所选本地备份范围内（例如云端内容或远程记录），未登记为已恢复成员；原始备份保留其引用。")
         if result.get('cloud_backed_projects_as_local_copies'):lines.append('含原云端关联的项目将恢复为本地副本，不迁移云端账号关系。')
     if result.get('status')=='ready-for-isolated-app-test':
         lines.extend(['副本恢复与数据校验完成。下一步在 Cockpit 添加实例：',

@@ -16,7 +16,7 @@ import time
 import uuid
 import zipfile
 
-VERSION = '0.3.0'
+VERSION = '1.0.1'
 FORMAT = 'qingbai-codex-local-v1'
 STATE = 'state_5.sqlite'
 HISTORY = 'thread_history_1.sqlite'
@@ -441,7 +441,7 @@ def map_json_paths(value, mappings):
         return {k:map_json_paths(v,mappings) for k,v in value.items()}
     return value
 
-def merged_view(profile, target_home, owner=None, mappings=()):
+def merged_view(profile, target_home, owner=None, mappings=(), target_state=None):
     gs = load(profile/GLOBAL) if (profile/GLOBAL).exists() else {}
     sources = [gs] + [v.get('globals',{}) for v in gs.get(SCOPE,{}).get('inactive',{}).values()]
     with contextlib.closing(ro(profile/STATE)) as db:
@@ -451,6 +451,10 @@ def merged_view(profile, target_home, owner=None, mappings=()):
         for pid, pos, path in db.execute('SELECT project_id,position,path FROM project_roots ORDER BY position'):
             roots.setdefault(pid, []).append(rebase_path(path,mappings))
         threads = [dict(r) for r in db.execute('SELECT * FROM threads')]
+        has_sections = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sections'").fetchone()
+        db_sections = [dict(r) for r in db.execute('SELECT id,name FROM thread_sections')] if has_sections else []
+        thread_columns = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
+        thread_sections = {t['id']:t.get('thread_section_id') for t in threads} if {'thread_section_id','section_position'} <= thread_columns else None
     ids = {p['id'] for p in projects}
     aliases, legacy = {}, {}
     detached = []
@@ -558,11 +562,13 @@ def merged_view(profile, target_home, owner=None, mappings=()):
     # never from exported login tokens. Discard remote connections/queues for testing.
     atoms = gs.get('electron-persisted-atom-state',{})
     shared = {k:v for k,v in atoms.items() if k in ('last_completed_onboarding','electron:onboarding-projectless-completed','thread-sort-key')}
-    output = {**view, SCOPE:{'owner':owner,'inactive':{}}, 'electron-persisted-atom-state':shared}
-    return output, assignments, {'projects':len(projects),'assigned_threads':len(assignments),
+    from sidebar_state import merge_sidebar
+    sidebar_atoms, sidebar_report = merge_sidebar(gs,target_state or {},aliases,legacy,set(thread_by_id),db_sections,thread_sections)
+    output = {**view, SCOPE:{'owner':owner,'inactive':{}}, 'electron-persisted-atom-state':{**shared,**sidebar_atoms}}
+    return output, assignments, {**sidebar_report,** {'projects':len(projects),'assigned_threads':len(assignments),
                                 'inferred_from_unique_root':inferred,'assignment_conflicts':conflict_count,
                                 'resolved_assignment_conflicts':resolved,'unresolved_assignment_conflicts':unresolved,
-                                'cloud_backed_projects_as_local_copies':detached}
+                                'cloud_backed_projects_as_local_copies':detached}}
 
 def validate_target(bundle, target, manifest):
     target, bundle = Path(target).expanduser().resolve(), Path(bundle).resolve()
@@ -626,11 +632,17 @@ def restore_preview(bundle, target, profile_id=None, account_state=None, mapping
         raise DataError('Invalid profile ID')
     state_path = Path(account_state) if account_state else Path.home()/'.codex'/GLOBAL
     status = account_view_status(state_path,bundle)
-    global_state, assignments, report = merged_view(bundle/'profiles'/pid,target,status['owner'],mappings)
+    target_state = load(state_path) if status['ready'] else {}
+    global_state, assignments, report = merged_view(bundle/'profiles'/pid,target,status['owner'],mappings,target_state)
     if status.get('layout') == 'owner-values':
         # Native Desktop 26.1106 keeps projects/assignments shared, but namespaces
         # the migration checkpoint by the confirmed current content owner.
         owner = status['owner']
+        # Sidebar preferences are account-owned in this native layout.
+        from sidebar_state import SECTIONS
+        atoms = global_state['electron-persisted-atom-state']
+        if SECTIONS in atoms:
+            global_state['electron-owner-atoms:'+owner] = {SECTIONS:atoms.pop(SECTIONS)}
         global_state.pop(SCOPE,None)
         global_state[CONTENT_OWNER] = owner
         key = 'app-server-projects-migration-by-host'
@@ -638,7 +650,7 @@ def restore_preview(bundle, target, profile_id=None, account_state=None, mapping
     public_status = {k:v for k,v in status.items() if k != 'owner'}
     return {'target':str(target),'profile':pid,'source_home':entry['source_home'],
             'mode':'isolated new-directory restore; no live overwrite',**report,
-            'can_restore':status['ready'] and not report['unresolved_assignment_conflicts'],'account_state':public_status}, global_state, assignments
+            'can_restore':status['ready'] and not report['unresolved_assignment_conflicts'] and not report['unresolved_sidebar_conflicts'] and report['sidebar_account_ready'],'account_state':public_status}, global_state, assignments
 
 
 def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
@@ -647,6 +659,10 @@ def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
     plan, globals_, assignments = restore_preview(bundle,target,profile_id,account_state,mappings)
     if plan['unresolved_assignment_conflicts']:
         raise DataError('项目归属存在无法自动确认的冲突，已停止恢复。请先核对预览中的 unresolved_assignment_conflicts；未写入目标目录。')
+    if plan['unresolved_sidebar_conflicts']:
+        raise DataError('侧栏分组的成员关系存在冲突，已停止恢复。请查看预览结果，不会猜测分组归属。')
+    if not plan['sidebar_account_ready']:
+        raise DataError(plan['sidebar_message'])
     if not plan['account_state']['ready']:
         raise DataError(plan['account_state']['message']+' 所选路径：'+plan['account_state']['path'])
     deep_verify(bundle,plan['profile'])
@@ -669,6 +685,8 @@ def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
                 db.execute('UPDATE threads SET rollout_path=? WHERE id=?',(str(target/relative),tid))
             for tid,pid in assignments.items():
                 db.execute('UPDATE threads SET project_id=? WHERE id=?',(pid,tid))
+            for member in plan['sidebar_thread_memberships']:
+                db.execute('UPDATE threads SET thread_section_id=?,section_position=? WHERE id=?',(member['section_id'],member['position'],member['thread_id']))
             for pid,metadata in db.execute('SELECT id,metadata FROM projects').fetchall():
                 metadata = json.loads(metadata or '{}')
                 metadata = {k:v for k,v in metadata.items() if not k.startswith('codex.chatGptBacking')}

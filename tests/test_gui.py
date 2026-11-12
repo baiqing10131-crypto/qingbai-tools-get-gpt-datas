@@ -65,6 +65,15 @@ class ProfileSelectionTests(unittest.TestCase):
         c.save(account,{c.SCOPE:{'owner':'changed-account-identity'}})
         with patch.object(gui.messagebox,'showerror') as dialog,patch.object(c,'restore') as restore:
             self.app.restore();dialog.assert_called_once();restore.assert_not_called()
+    def test_copy_path_is_an_auxiliary_text_only_action(self):
+        self.assertEqual(self.app.copy_button.cget('text'),'复制路径')
+        self.assertEqual(self.app.copy_button.cget('style'),'Toolbutton')
+        self.assertIsNot(self.app.copy_button.master,self.app.restore_button.master)
+        with patch.object(self.root,'clipboard_clear') as clear,patch.object(self.root,'clipboard_append') as append:
+            self.app.copy_target();clear.assert_called_once();append.assert_called_once_with(self.app.target.get())
+    def test_sidebar_problem_is_not_shown_as_account_view_failure(self):
+        self.app.preview_finished({'can_restore':False,'unresolved_sidebar_conflicts':[{'reason':'conflict'}],'account_state':{'message':'ready'}})
+        self.assertIn('侧栏',self.app.status.get())
     def test_pending_mapping_cannot_be_ignored(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         self.app.mapping_enabled.set(True)

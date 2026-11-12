@@ -79,6 +79,45 @@ class ArchiveTests(unittest.TestCase):
         (self.home/'secrets').mkdir();(self.home/'secrets/private').write_text('DO-NOT-EXPORT')
     def backup(self):
         with contextlib.redirect_stdout(__import__('io').StringIO()):return c.export([self.home],self.bundle)
+    def sidebar_source(self):
+        gs=c.load(self.home/c.GLOBAL)
+        gs.setdefault('electron-persisted-atom-state',{})['sidebar-custom-sections-v3']={'source-slot':{'sections':[{'id':'custom-one','name':'资料分组','itemKeys':['codex:project:legacy2'],'hostSectionIds':{'local':'native-section'}}],'collapsedSectionIds':[],'sectionOrder':['custom:custom-one']}}
+        c.save(self.home/c.GLOBAL,gs)
+        with write_db(self.home/c.STATE) as db:
+            db.execute('CREATE TABLE thread_sections(id TEXT PRIMARY KEY,name TEXT,appearance TEXT)')
+            db.execute('INSERT INTO thread_sections VALUES (?,?,NULL)',('native-section','资料分组'))
+    def test_sidebar_members_survive_owner_scoped_restore_and_history_is_unchanged(self):
+        self.sidebar_source()
+        owner='f'*64
+        c.save(self.account,{c.CONTENT_OWNER:owner,'electron-owner-atoms:'+owner:{'chatgpt-sidebar-state-v2':{'target-slot':{}}}})
+        self.backup();plan=c.restore(self.bundle,self.target,account_state=self.account)
+        self.assertEqual(plan['sidebar_items'],1)
+        gs=c.load(self.target/c.GLOBAL)
+        group=gs['electron-owner-atoms:'+owner]['sidebar-custom-sections-v3']['target-slot']['sections'][0]
+        self.assertEqual(group['itemKeys'],['codex:project:legacy2'])
+        self.assertNotIn('sidebar-custom-sections-v3',gs['electron-persisted-atom-state'])
+        self.assertEqual(c.digest(self.bundle/'profiles/profile-001'/c.HISTORY),c.digest(self.target/c.HISTORY))
+    def test_local_thread_sidebar_membership_is_registered_in_restored_database(self):
+        self.sidebar_source()
+        gs=c.load(self.home/c.GLOBAL)
+        gs['electron-persisted-atom-state']['sidebar-custom-sections-v3']['source-slot']['sections'][0]['itemKeys']=['codex:thread:local:'+ROOT_ID]
+        c.save(self.home/c.GLOBAL,gs)
+        with write_db(self.home/c.STATE) as db:
+            db.execute('ALTER TABLE threads ADD COLUMN thread_section_id TEXT REFERENCES thread_sections(id)')
+            db.execute('ALTER TABLE threads ADD COLUMN section_position INTEGER')
+        c.save(self.account,{c.SCOPE:{'owner':'target-owner'},'electron-persisted-atom-state':{'chatgpt-sidebar-state-v2':{'target-slot':{}}}})
+        self.backup();plan=c.restore(self.bundle,self.target,account_state=self.account)
+        self.assertEqual(len(plan['sidebar_thread_memberships']),1)
+        with contextlib.closing(c.ro(self.target/c.STATE)) as db:
+            self.assertEqual(db.execute('SELECT thread_section_id,section_position FROM threads WHERE id=?',(ROOT_ID,)).fetchone(),('native-section',0))
+        with contextlib.closing(c.ro(self.home/c.STATE)) as db:
+            self.assertIsNone(db.execute('SELECT thread_section_id FROM threads WHERE id=?',(ROOT_ID,)).fetchone()[0])
+    def test_sidebar_missing_target_account_slot_stops_before_writing(self):
+        self.sidebar_source();self.backup()
+        plan=c.restore_preview(self.bundle,self.target,account_state=self.account)[0]
+        self.assertFalse(plan['can_restore']);self.assertFalse(plan['sidebar_account_ready'])
+        with self.assertRaises(c.DataError):c.restore(self.bundle,self.target,account_state=self.account)
+        self.assertFalse(self.target.exists())
     def test_roundtrip_preserves_history_and_merges_account_projects(self):
         original={str(p.relative_to(self.home)):(c.digest(p),p.stat().st_mtime_ns) for p in self.home.rglob('*') if p.is_file()}
         self.backup()

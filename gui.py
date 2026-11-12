@@ -148,7 +148,7 @@ class App:
         self.profile_choice=ttk.Combobox(box,textvariable=self.profile,state='readonly');self.inputs.append(self.profile_choice)
         self.profile_stats=ttk.Label(box,textvariable=self.profile_hint,wraplength=890)
         self.profile_stats.pack(anchor='w',pady=3)
-        box=self.step(parent,'③ 选择准备使用的账号所在实例','先在目标电脑的这个实例正常登录个人账号，再退出 Codex。工具只读取当前账号视图标记，不读取登录令牌。')
+        box=self.step(parent,'③ 从已登录的实例读取目标账号信息','选择当前已登录了目标个人账号的实例。工具只读取它的账号视图标记，不读取登录令牌。恢复数据仍写到第④步的新目录，不写入这里选中的旧实例；后续在 Cockpit 绑定同一个个人账号。')
         row=ttk.Frame(box);row.pack(fill='x')
         self.account_combo=ttk.Combobox(row,textvariable=self.account_choice,state='readonly');self.inputs.append(self.account_combo)
         self.account_combo.pack(side='left',fill='x',expand=True);self.account_combo.bind('<<ComboboxSelected>>',self.account_selected)
@@ -177,7 +177,11 @@ class App:
         self.button(row,'恢复预览',self.preview).pack(side='left')
         self.restore_button=self.button(row,'恢复到新目录',self.restore);self.restore_button.pack(side='left',padx=6)
         self.restore_button.configure(state='disabled')
-        self.button(row,'复制恢复目录',self.copy_target,locked=False).pack(side='left')
+        auxiliary=ttk.Frame(box);auxiliary.pack(fill='x',pady=(8,2))
+        ttk.Label(auxiliary,text='辅助操作：',foreground='#666666').pack(side='left')
+        self.copy_button=self.button(auxiliary,'复制路径',self.copy_target,locked=False)
+        self.copy_button.configure(style='Toolbutton',cursor='hand2');self.copy_button.pack(side='left')
+        ttk.Label(auxiliary,text='仅复制第④步的完整路径文字，用于粘贴到 Cockpit；不复制文件。',foreground='#666666',wraplength=700).pack(side='left',padx=8)
         self.note(box,'完成后：Cockpit → 添加实例 → 使用已存在目录 → 填入恢复目录 → 选择同一个个人账号 → 关闭自动同步。')
 
     def latest_bundle(self):
@@ -295,7 +299,7 @@ class App:
     def choose_target(self):
         value=filedialog.asksaveasfilename(title='输入尚不存在的新目录名，不要提前创建',initialdir=str(self.paths()['restored']),initialfile='codex-restore')
         if value:self.target.set(value)
-    def copy_target(self):self.root.clipboard_clear();self.root.clipboard_append(self.target.get());self.status.set('已复制恢复目录。')
+    def copy_target(self):self.root.clipboard_clear();self.root.clipboard_append(self.target.get());self.status.set('已复制恢复目录的路径文字；未复制文件。')
     def choose_bundle(self):
         value=filedialog.askdirectory(title='选择包含 manifest.json 的备份目录')
         if value:self.use_bundle({'bundle':value})
@@ -374,7 +378,9 @@ class App:
         if hasattr(self,'restore_button'):self.restore_button.configure(state='disabled')
     def preview_finished(self,result,signature=None):
         self._last_preview=signature if result.get('can_restore') else None
-        if result.get('unresolved_assignment_conflicts'):self.status.set('项目归属仍有歧义，暂不能恢复，请查看操作结果。')
+        if result.get('unresolved_sidebar_conflicts'):self.status.set('侧栏分组归属仍有歧义，暂不能恢复，请查看操作结果。')
+        elif result.get('sidebar_account_ready') is False:self.status.set(result.get('sidebar_message','侧栏账号标记尚未识别。'))
+        elif result.get('unresolved_assignment_conflicts'):self.status.set('项目归属仍有歧义，暂不能恢复，请查看操作结果。')
         elif not result.get('can_restore'):self.status.set('暂不能恢复：'+result.get('account_state',{}).get('message','请查看操作结果。'))
         else:self.status.set('预览通过。请核对操作结果，然后恢复到新目录。')
         self.sync_restore_button()
