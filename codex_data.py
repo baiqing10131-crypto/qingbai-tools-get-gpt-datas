@@ -16,7 +16,7 @@ import time
 import uuid
 import zipfile
 
-VERSION = '1.0.2'
+VERSION = '1.1.0'
 FORMAT = 'qingbai-codex-local-v1'
 STATE = 'state_5.sqlite'
 HISTORY = 'thread_history_1.sqlite'

@@ -166,6 +166,15 @@ def friendly_result(label,result):
         lines.extend(['已校验并使用已有压缩包，没有重复生成。' if result.get('reused') else '已生成一个 ZIP 和一个 .sha256 校验文件。',
                       'ZIP：'+result['zip'],'校验文件：'+result['zip']+'.sha256','下一步：把 ZIP、校验文件和工具便携包带到目标电脑。'])
     if 'checksums' in result:lines.append('文件校验和完整历史链校验均已通过。')
+    if result.get('mode')=='default-home-replacement':
+        lines.extend(['恢复方式：迁入默认实例。',result.get('default_notice',''),f"原默认目录中有 {result.get('target_only_threads',0)} 个备份未包含的注册会话；不会自动合并，原内容完整留在回退副本中。"])
+        lines.extend(result.get('default_blockers',[]))
+        old=result.get('default_statistics')
+        if old:lines.append(f"原默认目录：项目 {old['projects']} 个，主要聊天 {old['main_chats']} 条（归档 {old['main_archived']} 条）。")
+        if result.get('running_clients'):lines.append('仍在运行：'+', '.join(result['running_clients'])+'。请完全退出后重新预览。')
+    if result.get('status')=='default-restored':
+        lines.extend(['默认实例迁移完成。请从开始菜单直接打开官方客户端，不要从 Cockpit 启动。','原默认目录回退副本：'+result['rollback_backup'],'事务记录（回退时选择）：'+result['transaction']])
+    if result.get('status')=='default-rolled-back':lines.extend(['已还原原默认实例。','迁移后的目录已另行保留：'+result['preserved_after_directory']])
     if 'can_restore' in result:
         lines.extend([('恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
                       f"项目：{result.get('projects',0)} 个；已确认项目归属的会话：{result.get('assigned_threads',0)} 条。",

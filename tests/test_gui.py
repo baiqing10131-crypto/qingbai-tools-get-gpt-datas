@@ -80,6 +80,23 @@ class ProfileSelectionTests(unittest.TestCase):
         (folder/'one').mkdir();c.save(folder/'one'/'qingbai-restore-report.json',{'status':'ready-for-isolated-app-test'})
         self.app.refresh_hints();self.assertIn('1 个',self.app.restore_hint.get())
         self.assertFalse(Path(self.app.target.get()).exists())
+    def test_default_mode_uses_fixed_home_and_changes_confirmation_flow(self):
+        import default_restore as d
+        with patch.object(d,'default_home',return_value=self.base/'default'):
+            original=self.app.target.get();self.app.restore_mode.set('default');self.app.mode_changed()
+            self.assertEqual(Path(self.app.target.get()),self.base/'default')
+            self.assertEqual(Path(self.app.account.get()),self.base/'default'/c.GLOBAL)
+            self.assertEqual(self.app.restore_button.cget('text'),'迁入默认实例')
+            self.assertEqual(str(self.app.target_editor.cget('state')),'readonly')
+            self.app.restore_mode.set('new');self.app.mode_changed();self.assertEqual(self.app.target.get(),original)
+    def test_default_restore_declined_confirmation_never_starts_worker(self):
+        import default_restore as d
+        p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
+        with patch.object(d,'default_home',return_value=self.base/'default'):
+            self.app.restore_mode.set('default');self.app.mode_changed()
+            self.app.preview_finished({'can_restore':True,'default_preview_marker':'test-marker'},self.app.signature(self.app.options()))
+            with patch.object(gui.messagebox,'askyesno',return_value=False),patch.object(d,'apply') as apply:
+                self.app.restore();self.assertFalse(self.app.busy);apply.assert_not_called()
     def test_pending_mapping_cannot_be_ignored(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         self.app.mapping_enabled.set(True)
