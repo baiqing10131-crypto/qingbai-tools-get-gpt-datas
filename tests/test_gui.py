@@ -193,6 +193,39 @@ class ProfileSelectionTests(unittest.TestCase):
             self.assertEqual(self.app.account_box.winfo_manager(),'pack')
             self.assertEqual(self.app.target_box.winfo_manager(),'pack')
 
+    def test_exit_clients_cancel_force_keeps_every_process_untouched(self):
+        process={'pid':12345,'name':'chatgpt','path':'C:/test/ChatGPT.exe','created':123,'session':1,'owner':'test-user'}
+        result={'status':'clients-still-running','remaining':[process],'blocked':[],'forced':False}
+        self.app._repair_plan={'can_restore':True}
+        with patch.object(gui.process_control,'request_exit',return_value=result) as request,patch.object(gui.process_control,'force_exit') as force,patch.object(gui.messagebox,'askyesno',return_value=False) as confirm:
+            self.app.exit_clients();self.wait_task()
+            request.assert_called_once();force.assert_not_called();confirm.assert_called_once()
+            self.assertEqual(confirm.call_args.kwargs['default'],'no')
+            self.assertIn('12345',confirm.call_args.args[1]);self.assertIn('丢失',confirm.call_args.args[1])
+        self.assertIsNone(self.app._repair_plan);self.assertIn('已取消',self.app.status.get())
+    def test_exit_clients_forces_only_after_explicit_confirmation(self):
+        process={'pid':12345,'name':'chatgpt','path':'C:/test/ChatGPT.exe','created':123,'session':1,'owner':'test-user'}
+        pending={'status':'clients-still-running','remaining':[process],'blocked':[],'forced':False}
+        closed={'status':'clients-closed','remaining':[],'blocked':[],'forced':True,'terminated':[process]}
+        with patch.object(gui.process_control,'request_exit',return_value=pending),patch.object(gui.process_control,'force_exit',return_value=closed) as force,patch.object(gui.messagebox,'askyesno',return_value=True) as confirm:
+            self.app.exit_clients();self.wait_task()
+            confirm.assert_called_once();force.assert_called_once_with([process],confirm=True)
+        self.assertIn('客户端已退出',self.app.status.get())
+        self.assertFalse(Path(self.app.target.get()).exists())
+    def test_normal_exit_success_never_asks_to_force(self):
+        with patch.object(gui.process_control,'request_exit',return_value={'status':'clients-closed','remaining':[],'blocked':[],'forced':False}),patch.object(gui.process_control,'force_exit') as force,patch.object(gui.messagebox,'askyesno') as confirm:
+            self.app.exit_clients();self.wait_task();force.assert_not_called();confirm.assert_not_called()
+    def test_force_residuals_are_reported_without_repeated_confirmation(self):
+        process={'pid':12345,'name':'chatgpt'}
+        with patch.object(gui.messagebox,'askyesno') as confirm:
+            self.app.exit_clients_finished({'status':'clients-still-running','remaining':[process],'blocked':[]},offer_force=False)
+            confirm.assert_not_called()
+    def test_exit_button_is_disabled_while_data_work_is_running(self):
+        with patch.object(gui.process_control,'request_exit') as request:
+            self.app.busy=True
+            try:self.app.exit_clients();request.assert_not_called()
+            finally:self.app.busy=False
+
     def test_repair_page_starts_with_confirmation_disabled(self):
         self.assertEqual(self.app.pages.tab(2,'text'),'修正')
         self.assertEqual(self.app.pages.index(self.app.pages.select()),2)

@@ -16,6 +16,7 @@ import default_restore as default_core
 import diagnostics as diag
 import app_time
 import local_repair as repair_core
+import process_control
 
 BASE=Path(__file__).resolve().parent
 
@@ -62,6 +63,7 @@ class App:
         ttk.Label(header,text='Codex 本地记录备份与恢复',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
         ttk.Label(header,text='  '+core.VERSION).pack(side='left')
         more=ttk.Menubutton(header,text='更多操作');more.pack(side='right')
+        self.button(header,'退出客户端和 Cockpit',self.exit_clients).pack(side='right',padx=8)
         self.more_menu=tk.Menu(more,tearoff=False);more.configure(menu=self.more_menu)
         for text,fn in [('显示时区…',self.choose_timezone),('打开日志文件夹',self.open_logs),('查看详细结果',self.show_details),('详细操作手册',self.show_manual),('选择已解包的备份目录',self.choose_bundle),('仅检查恢复条件',self.preview),('重新校验备份',self.verify),('额外生成一份 ZIP',lambda:self.pack(force=True)),('回退默认实例…',self.rollback_default)]:self.more_menu.add_command(label=text,command=fn)
         ttk.Label(self.frame,text='本地备份与恢复；可选新目录演练或离线迁入默认实例，原默认数据保留回退副本。').pack(anchor='w',pady=(4,8))
@@ -143,10 +145,26 @@ class App:
         self.entry(row,var).pack(side='left',fill='x',expand=True)
         self.button(row,'选择…',command).pack(side='left',padx=(6,0));return row
 
+    def exit_clients(self):
+        if self.busy:return
+        self._repair_plan=None;self.sync_repair_button();self.invalidate_preview()
+        self.task('请求正常退出客户端',process_control.request_exit,self.exit_clients_finished)
+    def exit_clients_finished(self,result,offer_force=True):
+        remaining=result.get('remaining',[])
+        if result.get('status')=='clients-closed':
+            self.status.set('客户端已退出。请重新备份并检查后再修正。');return
+        self.status.set('仍有进程未退出，暂不能修正。权限不足的进程请手动处理。')
+        if not offer_force or not remaining:return
+        lines=[f"{r['name']}（PID {r['pid']}）" for r in remaining]
+        message='以下进程仍在运行：\n'+'\n'.join(lines)+'\n\n强制结束可能丢失未保存的工作或中断任务。浏览器连接辅助进程不在处理范围内。\n是否强制结束以上进程？'
+        if not messagebox.askyesno('确认强制结束客户端',message,icon='warning',default='no',parent=self.root):
+            self.status.set('已取消强制结束，未执行强杀。请手动退出剩余客户端。');return
+        self.task('强制结束已确认的进程',lambda:process_control.force_exit(remaining,confirm=True),lambda value:self.exit_clients_finished(value,offer_force=False))
+
     def build_repair(self,parent):
         box=self.step(parent,'修正默认实例的聊天显示','仅处理默认目录里已有的各账号记录。聊天正文、历史、登录和模型设置保持不变；不合并其他目录。')
         self.note(box,'来源与修正位置：'+str(default_core.default_home()))
-        self.note(box,'先保存工作并完全退出客户端和 Cockpit。浏览器辅助进程无需手动结束。')
+        self.note(box,'先保存工作，可使用右上角“退出客户端和 Cockpit”。强制结束会单独确认；浏览器辅助进程无需结束。')
         box=self.step(parent,'① 备份并检查','自动导出默认目录并生成 ZIP，检查数据结构、历史完整性和项目关联。此步骤不替换原目录。')
         self.button(box,'备份并检查修正',self.prepare_repair).pack(anchor='w')
         box=self.step(parent,'② 确认修正','检查通过后，保留整个旧默认目录，再把校验通过的修正结果放回默认路径。原目录及事务记录均保留，支持回退。')

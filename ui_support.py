@@ -181,6 +181,17 @@ def size_text(value):
 
 
 def friendly_result(label,result):
+    if isinstance(result,dict) and result.get('status') in ('clients-closed','clients-still-running'):
+        closed=result['status']=='clients-closed'
+        lines=['相关客户端已退出，可以重新备份检查。' if closed else '仍有客户端进程未退出，继续修正前需要处理。']
+        if result.get('forced'):lines.append(f"已强制结束 {len(result.get('terminated',[]))} 个已确认的进程。")
+        else:lines.append('已请求正常退出，尚未执行强制结束。')
+        for item in result.get('remaining',[]):lines.append(f"仍在运行：{item['name']}（PID {item['pid']}）")
+        for item in result.get('blocked',[])+result.get('force_errors',[]):lines.append(f"{item['name']}（PID {item['pid']}）：{item['reason']}")
+        if result.get('skipped'):lines.append('已经退出或身份发生变化的进程已跳过；新启动的进程需重新检查确认。')
+        lines.append('ChatGPT Chrome native host 浏览器连接辅助进程无需结束，已排除处理。')
+        lines.append('退出操作不会自动开始修正或恢复。')
+        return '\n'.join(lines)
     lines=[label+'完成。']
     def profiles(items):
         for index,p in enumerate(items,1):

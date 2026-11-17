@@ -12,6 +12,7 @@ from fs_paths import Path
 import codex_data as c
 import diagnostics as diag
 import preserved_tree
+import process_control
 
 FORMAT='qingbai-default-transaction-v1'
 DATA={*c.ASSETS,c.STATE,c.HISTORY,c.GLOBAL,'session_index.jsonl','qingbai-restore-report.json'}
@@ -37,7 +38,7 @@ def running_clients():
     except (UnicodeError,ValueError) as error:
         raise c.DataError('无法可靠读取客户端进程列表，暂不修改默认实例。') from error
     # Exact executable names only; similarly named clients must still block.
-    auxiliary={'codex-windows-sandbox-service','codex-chrome-native-host'}
+    auxiliary=process_control.AUXILIARY
     ignored=[name for name in names if name.lower() in auxiliary]
     if ignored:diag.event('process.auxiliary_ignored',names=ignored)
     return [name for name in names if name.lower() not in auxiliary]
