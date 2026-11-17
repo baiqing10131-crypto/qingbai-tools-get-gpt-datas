@@ -1,5 +1,5 @@
 """Local UI settings, source labels, summaries and non-overwriting ZIP reuse."""
-import datetime
+import app_time
 import json
 import os
 import uuid
@@ -27,6 +27,7 @@ def read_workspace(config):
         return default_workspace()
     try:
         value = core.load(config)
+        if isinstance(value,dict) and 'workspace' not in value:return default_workspace()
         root = value.get('workspace') if isinstance(value,dict) else None
         if not isinstance(root,str) or not Path(root).is_absolute():
             raise ValueError('工作目录必须是完整路径')
@@ -51,22 +52,39 @@ def write_workspace(config, root, protected=()):
     for path in workspace_paths(root).values():
         if any(core.within(path,p) for p in protected):
             raise core.DataError('工作子目录不能位于正在使用的 Codex 数据目录内。')
-    config = Path(config)
-    ensure_output_location(config,protected)
-    if config.is_symlink():
-        raise core.DataError('设置文件不能是符号链接。')
-    config.parent.mkdir(parents=True,exist_ok=True)
-    stage=config.with_name(config.name+'.partial-'+uuid.uuid4().hex[:8])
-    try:
-        core.save(stage,{'format':'qingbai-codex-ui-v1','workspace':str(root)})
-        stage.replace(config)
-    finally:
-        if stage.exists():stage.unlink()
+    write_settings(config,{'format':'qingbai-codex-ui-v1','workspace':str(root)},protected)
     return root
 
 
+def write_settings(config,changes,protected=()):
+    config=Path(config)
+    ensure_output_location(config,protected)
+    if config.is_symlink():raise core.DataError('设置文件不能是符号链接。')
+    try:
+        value=core.load(config) if config.exists() else {}
+        if not isinstance(value,dict):raise ValueError('设置文件应为对象')
+    except (OSError,ValueError) as error:
+        raise core.DataError('设置文件无法读取，原文件已保留。 '+str(error)) from error
+    value.update(changes)
+    config.parent.mkdir(parents=True,exist_ok=True)
+    stage=config.with_name(config.name+'.partial-'+uuid.uuid4().hex[:8])
+    try:
+        core.save(stage,value)
+        stage.replace(config)
+    finally:
+        if stage.exists():stage.unlink()
+
+
+def write_timezone(config,value,protected=()):
+    # Validate before creating any file; activate only after the save succeeds.
+    offset=app_time.parse(value)
+    canonical=f"UTC{'+' if offset>=0 else '-'}{abs(offset)//60:02}:{abs(offset)%60:02}"
+    write_settings(config,{'display_timezone':canonical},protected)
+    return app_time.configure(canonical)
+
+
 def new_output(parent, prefix):
-    return Path(parent)/(prefix+'-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6])
+    return Path(parent)/(prefix+'-'+app_time.filename_stamp()+'-'+uuid.uuid4().hex[:6])
 
 
 def source_choices():
@@ -93,6 +111,22 @@ def backup_manifest(bundle):
     if not isinstance(m,dict) or m.get('format')!=core.FORMAT or m.get('status')!='complete':
         raise core.DataError('请选择已导出或已解包的完整备份目录，里面应有 manifest.json。')
     return m
+
+
+def checked_bundle(bundle):
+    import diagnostics as diag
+    diag.event('backup.verification_started',bundle=str(bundle))
+    checks=core.verify(bundle)
+    history=core.deep_verify(bundle)
+    diag.event('backup.verification_completed',bundle=str(bundle))
+    return {'bundle':str(bundle),'checksums':checks,'history':history}
+
+
+def open_backup(archive,output):
+    import diagnostics as diag
+    diag.event('archive.selected',archive=str(archive),output=str(output))
+    result=core.unpack(archive,output)
+    return {**result,**checked_bundle(result['bundle'])}
 
 
 def pack_backup(bundle, archives, protected=(), force=False):
@@ -159,12 +193,14 @@ def friendly_result(label,result):
         return '\n'.join(lines)
     if not isinstance(result,dict):return '\n'.join(lines)
     if 'profiles' in result:profiles(result['profiles'])
+    for key,label in (('backup_created_at','备份时间'),('completed_at','完成时间'),('verified_at','校验时间')):
+        if result.get(key):lines.append(label+'：'+app_time.format_timestamp(result[key]))
     if 'files' in result:lines.append('文件数：'+str(result['files']))
     if 'bytes' in result:lines.append('数据大小：'+size_text(result['bytes']))
     if 'bundle' in result:lines.append('备份目录：'+result['bundle'])
     if 'zip' in result:
         lines.extend(['已校验并使用已有压缩包，没有重复生成。' if result.get('reused') else '已生成一个 ZIP 和一个 .sha256 校验文件。',
-                      'ZIP：'+result['zip'],'校验文件：'+result['zip']+'.sha256','下一步：把 ZIP、校验文件和工具便携包带到目标电脑。'])
+                      'ZIP：'+result['zip'],'校验文件：'+result['zip']+'.sha256','修正前的备份已保留在上述位置。' if result.get('mode')=='default-home-repair' else '下一步：把 ZIP、校验文件和工具便携包带到目标电脑。'])
     if 'checksums' in result:lines.append('文件校验和完整历史链校验均已通过。')
     if result.get('mode')=='default-home-replacement':
         lines.extend(['恢复方式：迁入默认实例。',result.get('default_notice',''),f"原默认目录中有 {result.get('target_only_threads',0)} 个备份未包含的注册会话；不会自动合并，原内容完整留在回退副本中。"])
@@ -172,11 +208,20 @@ def friendly_result(label,result):
         old=result.get('default_statistics')
         if old:lines.append(f"原默认目录：项目 {old['projects']} 个，主要聊天 {old['main_chats']} 条（归档 {old['main_archived']} 条）。")
         if result.get('running_clients'):lines.append('仍在运行：'+', '.join(result['running_clients'])+'。请完全退出后重新预览。')
-    if result.get('status')=='default-restored':
-        lines.extend(['默认实例迁移完成。请从开始菜单直接打开官方客户端，不要从 Cockpit 启动。','原默认目录回退副本：'+result['rollback_backup'],'事务记录（回退时选择）：'+result['transaction']])
+    if result.get('unverified_old_assets'):
+        lines.append(f"旧目录有 {len(result['unverified_old_assets'])} 项附件或生成文件无法逐文件校验，已随整个旧目录原样保留在回退副本；未修改权限。新恢复数据仍已完整校验。")
+    if result.get('mode')=='default-home-repair':
+        lines.extend([result.get('default_notice',''),'单目录修正：只重建当前默认实例的账号视图、项目及分组关联，不合并其他目录。'])
+        lines.extend(result.get('default_blockers',[]))
+        if result.get('running_clients'):lines.append('请完全退出客户端和 Cockpit 后重新备份检查。')
+        if result.get('repair_original_fingerprint'):lines.append('备份与默认目录一致性检查已通过。核对上方统计后，点击“确认修正默认实例”。')
+    if result.get('repair_payload_verified'):lines.append('聊天正文、附件、历史库及数据库非显示字段校验通过；登录、模型配置和其他本地设置保留。')
+    if result.get('status') in ('default-restored','default-repaired'):
+        if result.get('preserved_external_skill_links'):lines.append(f"已保留 {result['preserved_external_skill_links']} 个外部技能目录引用；没有复制或改动外部技能库。")
+        lines.extend(['默认实例修正完成。请从开始菜单直接打开官方客户端。' if result.get('status')=='default-repaired' else '默认实例迁移完成。请从开始菜单直接打开官方客户端，不要从 Cockpit 启动。','原默认目录回退副本：'+result['rollback_backup'],'事务记录（回退时选择）：'+result['transaction']])
     if result.get('status')=='default-rolled-back':lines.extend(['已还原原默认实例。','迁移后的目录已另行保留：'+result['preserved_after_directory']])
     if 'can_restore' in result:
-        lines.extend([('恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
+        lines.extend([('修正副本已通过校验。' if result.get('status')=='default-repaired' else '恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '检查通过，可以确认修正。' if result.get('mode')=='default-home-repair' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
                       f"项目：{result.get('projects',0)} 个；已确认项目归属的会话：{result.get('assigned_threads',0)} 条。",
                       '来源目录：'+result.get('source_home',''),'恢复到：'+result.get('target','')])
         stats=result.get('conversation_statistics')

@@ -13,14 +13,28 @@ class ProfileSelectionTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-profile-ui-');self.base=Path(self.tmp.name)
         self.base_patch=patch.object(gui,'BASE',self.base);self.base_patch.start()
         self.discover_patch=patch.object(c,'discover',return_value=[]);self.discover_patch.start()
+        self.home_patch=patch.object(gui.Path,'home',return_value=c.Path(self.base/'fake-user'));self.home_patch.start()
+        self.env_patch=patch.dict(gui.os.environ,{'CODEX_HOME':str(self.base/'fake-user'/'.codex')});self.env_patch.start()
         self.root=tk.Tk();self.root.withdraw()
         self.app=gui.App(self.root,settings_path=self.base/'settings.json',workspace_dir=self.base/'work',auto_discover=False)
     def tearDown(self):
-        self.root.destroy();self.discover_patch.stop();self.base_patch.stop();self.tmp.cleanup()
+        self.root.destroy();self.env_patch.stop();self.home_patch.stop();self.discover_patch.stop();self.base_patch.stop();self.tmp.cleanup()
     def bundle(self,name,profiles):
         path=self.base/name;path.mkdir()
         c.save(path/'manifest.json',{'format':c.FORMAT,'status':'complete','profiles':[{'id':pid,'source_home':home} for pid,home in profiles]})
         return path
+    def test_timezone_menu_persists_without_losing_workspace(self):
+        import app_time
+        labels=[self.app.more_menu.entrycget(i,'label') for i in range(self.app.more_menu.index('end')+1)]
+        self.assertIn('显示时区…',labels)
+        try:
+            ui.write_workspace(self.app.settings_path,self.base/'work')
+            self.app.set_timezone('UTC+05:30')
+            self.assertEqual(app_time.name(),'UTC+05:30')
+            self.assertEqual(ui.read_workspace(self.app.settings_path),self.base/'work')
+            self.app.busy=True
+            with self.assertRaises(c.DataError):self.app.set_timezone('UTC+08:00')
+        finally:self.app.busy=False;app_time.configure()
     def test_single_profile_auto_selected_without_dropdown(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         self.assertEqual(self.app.options()[2],'profile-001')
@@ -30,7 +44,7 @@ class ProfileSelectionTests(unittest.TestCase):
         p=self.bundle('many',[('profile-001','C:/default'),('profile-002','D:/instance')]);self.app.use_bundle({'bundle':str(p)})
         with self.assertRaises(c.DataError):self.app.options()
         self.app.select_profile('profile-002');self.assertEqual(self.app.options()[2],'profile-002')
-        self.assertEqual(len(self.app.pages.tabs()),2)
+        self.assertEqual(len(self.app.pages.tabs()),3)
     def test_switching_bundle_does_not_reuse_other_source_choice(self):
         profiles=[('profile-001','C:/one'),('profile-002','D:/two')]
         a=self.bundle('a',profiles);b=self.bundle('b',profiles)
@@ -55,16 +69,16 @@ class ProfileSelectionTests(unittest.TestCase):
         sig=self.app.signature(self.app.options());self.app.preview_finished({'can_restore':True},sig)
         self.assertEqual(str(self.app.restore_button.cget('state')),'normal')
         self.app.target.set(str(self.base/'new-target'))
-        self.assertEqual(str(self.app.restore_button.cget('state')),'disabled')
-        with patch.object(gui.messagebox,'showerror') as dialog,patch.object(c,'restore') as restore:
-            self.app.restore();dialog.assert_called_once();restore.assert_not_called()
+        self.assertIsNone(self.app._last_preview)
+        with patch.object(self.app,'preview') as preview,patch.object(c,'restore') as restore:
+            self.app.restore();preview.assert_called_once_with(continue_restore=True);restore.assert_not_called()
     def test_account_view_file_change_requires_new_preview(self):
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         account=self.base/'account.json';c.save(account,{c.SCOPE:{'owner':'first'}});self.app.account.set(str(account))
         self.app.preview_finished({'can_restore':True},self.app.signature(self.app.options()))
         c.save(account,{c.SCOPE:{'owner':'changed-account-identity'}})
-        with patch.object(gui.messagebox,'showerror') as dialog,patch.object(c,'restore') as restore:
-            self.app.restore();dialog.assert_called_once();restore.assert_not_called()
+        with patch.object(self.app,'preview') as preview,patch.object(c,'restore') as restore:
+            self.app.restore();preview.assert_called_once_with(continue_restore=True);restore.assert_not_called()
     def test_copy_path_is_an_auxiliary_text_only_action(self):
         self.assertEqual(self.app.copy_button.cget('text'),'复制路径')
         self.assertEqual(self.app.copy_button.cget('style'),'Toolbutton')
@@ -86,7 +100,7 @@ class ProfileSelectionTests(unittest.TestCase):
             original=self.app.target.get();self.app.restore_mode.set('default');self.app.mode_changed()
             self.assertEqual(Path(self.app.target.get()),self.base/'default')
             self.assertEqual(Path(self.app.account.get()),self.base/'default'/c.GLOBAL)
-            self.assertEqual(self.app.restore_button.cget('text'),'迁入默认实例')
+            self.assertEqual(self.app.restore_button.cget('text'),'检查并迁入默认实例')
             self.assertEqual(str(self.app.target_editor.cget('state')),'readonly')
             self.app.restore_mode.set('new');self.app.mode_changed();self.assertEqual(self.app.target.get(),original)
     def test_default_restore_declined_confirmation_never_starts_worker(self):
@@ -142,6 +156,86 @@ class ProfileSelectionTests(unittest.TestCase):
             self.assertEqual(c.load(target/c.GLOBAL)[c.SCOPE]['owner'],'target-personal-owner')
             self.assertIn('Cockpit',self.app.friendly.get('1.0','end'))
         finally:fixture.tearDown()
+
+    def test_one_click_backup_and_restore_automatically_validate(self):
+        from test_tool import ArchiveTests
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            self.app.insert_source({'name':'synthetic','path':str(fixture.home)})
+            self.app.backup();self.wait_task()
+            self.assertTrue(Path(self.app._last_zip).is_file())
+            self.assertTrue(Path(self.app._last_zip+'.sha256').is_file())
+            self.assertEqual(self.app.restore_settings.winfo_manager(),'')
+            self.app.account.set(str(fixture.account))
+            self.app.restore();self.wait_task()
+            target=Path(self.app.target.get())
+            self.assertTrue((target/c.STATE).is_file())
+            self.assertFalse((target/'auth.json').exists())
+            records=[json.loads(line) for line in self.app.diagnostic_log.read_text(encoding='utf-8').splitlines()]
+            labels=[r.get('label') for r in records if r['event']=='operation.started']
+            self.assertIn('备份并生成 ZIP',labels);self.assertIn('检查恢复条件',labels);self.assertIn('恢复到新目录',labels)
+        finally:fixture.tearDown()
+
+    def test_failed_automatic_preflight_never_restores(self):
+        p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
+        with patch.object(c,'restore_preview',return_value=({'can_restore':False,'account_state':{'message':'synthetic conflict'}},{},{})),patch.object(c,'restore') as restore:
+            self.app.restore();self.wait_task();restore.assert_not_called()
+        self.assertIsNone(self.app._last_preview)
+
+    def test_default_fixed_settings_are_hidden_and_new_mode_recovers_them(self):
+        import default_restore as d
+        self.app.restore_settings_visible.set(True);self.app.toggle_restore_settings()
+        with patch.object(d,'default_home',return_value=self.base/'default'):
+            self.app.restore_mode.set('default');self.app.mode_changed()
+            self.assertEqual(self.app.account_box.winfo_manager(),'')
+            self.assertEqual(self.app.target_box.winfo_manager(),'')
+            self.app.restore_mode.set('new');self.app.mode_changed()
+            self.assertEqual(self.app.account_box.winfo_manager(),'pack')
+            self.assertEqual(self.app.target_box.winfo_manager(),'pack')
+
+    def test_repair_page_starts_with_confirmation_disabled(self):
+        self.assertEqual(self.app.pages.tab(2,'text'),'修正')
+        self.assertEqual(self.app.pages.index(self.app.pages.select()),2)
+        self.assertEqual(str(self.app.repair_button.cget('state')),'disabled')
+        with patch.object(gui.messagebox,'askyesno') as confirm,patch.object(self.app,'show_error') as error:
+            self.app.apply_repair();confirm.assert_not_called();error.assert_called_once()
+    def test_gui_repair_exports_current_default_and_requires_final_confirmation(self):
+        from test_tool import ArchiveTests
+        import default_restore as d
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            with patch.object(d,'default_home',return_value=c.Path(fixture.home)),patch.object(d,'running_clients',return_value=[]),patch.object(d,'persistent_path_blockers',return_value=[]):
+                original=d.tree(fixture.home)
+                self.app.prepare_repair();self.wait_task()
+                self.assertIsNotNone(self.app._repair_plan)
+                self.assertEqual(str(self.app.repair_button.cget('state')),'normal')
+                self.assertEqual(d.tree(fixture.home),original)
+                self.assertTrue(Path(self.app._repair_plan['zip']).is_file())
+                with patch.object(gui.messagebox,'askyesno',return_value=False):self.app.apply_repair()
+                self.assertEqual(d.tree(fixture.home),original)
+                self.assertIsNotNone(self.app._repair_plan)
+                with patch.object(gui.messagebox,'askyesno',return_value=True):
+                    self.app.apply_repair();self.wait_task()
+                report=c.load(fixture.home/'qingbai-restore-report.json')
+                self.assertEqual(report['status'],'default-repaired')
+                self.assertEqual(d.tree(Path(report['rollback_backup']),c.Path(fixture.home)),original)
+                self.assertIn('修正完成',self.app.friendly.get('1.0','end'))
+                self.assertNotIn('带到目标电脑',self.app.friendly.get('1.0','end'))
+                self.assertIsNone(self.app._repair_plan)
+                self.assertEqual(str(self.app.repair_button.cget('state')),'disabled')
+                d.rollback(report['transaction']);self.assertEqual(d.tree(fixture.home),original)
+        finally:fixture.tearDown()
+
+    def test_unique_account_is_selected_but_multiple_accounts_require_choice(self):
+        one=self.base/'account-one';two=self.base/'account-two';one.mkdir();two.mkdir()
+        c.save(one/c.GLOBAL,{c.SCOPE:{'owner':'first-owner'}})
+        c.save(two/c.GLOBAL,{c.SCOPE:{'owner':'second-owner'}})
+        choices=[{'name':'one','path':str(one)},{'name':'two','path':str(two)}]
+        self.app.account.set(str(self.base/'missing.json'));self.app.refresh_accounts(choices[:1])
+        self.assertEqual(Path(self.app.account.get()),one/c.GLOBAL)
+        self.app.account.set(str(self.base/'missing.json'));self.app.refresh_accounts(choices)
+        self.assertEqual(self.app.account.get(),'')
+        self.assertTrue(self.app.restore_settings_visible.get())
 
 
 class WorkspaceAndArchiveTests(unittest.TestCase):

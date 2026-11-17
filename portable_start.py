@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import traceback
+import diagnostics as diag
 
 BASE = Path(__file__).resolve().parent
 RUNTIME = Path(sys.executable).resolve().parent
@@ -32,7 +33,7 @@ def self_test():
         root.withdraw()
         app = App(root,settings_path=BASE/'validation'/'selftest-unused-settings.json',workspace_dir=BASE/'validation'/'selftest-work',auto_discover=False)
         root.update_idletasks()
-        assert len(app.pages.tabs()) == 2
+        assert len(app.pages.tabs()) == 3
         assert root._qingbai_icon_images[-1].width()==64
         assert (BASE/'app.ico').is_file()
         assert str(app.restore_button.cget('state')) == 'disabled'
@@ -51,7 +52,7 @@ def self_test():
             'executable':str(Path(sys.executable).resolve()),'app_directory':str(BASE),
             'isolated':bool(sys.flags.isolated),'import_paths':sys.path,
             'tcl_library':str(tcl_path),'tk_library':str(tk_path),
-            'gui_actions':len(app.buttons),'workflow_pages':2,'zstandard_roundtrip':True,'sqlite':sqlite3.sqlite_version,
+            'gui_actions':len(app.buttons),'workflow_pages':3,'zstandard_roundtrip':True,'sqlite':sqlite3.sqlite_version,
             'live_codex_read_or_write':False}
 
 def main():
@@ -90,13 +91,12 @@ if __name__=='__main__':
     except Exception:
         detail=traceback.format_exc()
         try:
-            folder=BASE/'logs';folder.mkdir(exist_ok=True)
-            with (folder/'startup-errors.log').open('a',encoding='utf-8') as stream:
-                stream.write(detail+'\n')
+            if diag.log_path() is None:diag.configure()
+            diag.exception('startup.failed',sys.exception())
         except OSError:
             pass
         if '--self-test' in sys.argv:
             if sys.stderr is not None:print(detail,file=sys.stderr)
         else:
-            ctypes.windll.user32.MessageBoxW(None,'工具未能启动，请查看 logs/startup-errors.log。\n\n'+detail,'清柏 Codex 备份工具',0x10)
+            ctypes.windll.user32.MessageBoxW(None,'工具未能启动。详细日志：'+str(diag.log_path())+'\n\n'+diag.clean(detail),'清柏 Codex 备份工具',0x10)
         raise SystemExit(1)

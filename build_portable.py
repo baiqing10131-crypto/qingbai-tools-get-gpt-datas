@@ -17,7 +17,7 @@ BASE=Path(__file__).resolve().parent
 EXCLUDE={'site-packages','__pycache__','ensurepip','idlelib','test','tests','turtledemo',
          'venv','sitecustomize.py','usercustomize.py'}
 RUNTIME_FILES=('python.exe','pythonw.exe','python3.dll','python314.dll','vcruntime140.dll','vcruntime140_1.dll','LICENSE.txt')
-APP_FILES=('default_restore.py','app_icon.py','app.ico','sidebar_state.py','ui_support.py','fs_paths.py','codex_data.py','gui.py','portable_start.py','启动工具.cmd','命令行.cmd',
+APP_FILES=('local_repair.py','app_time.py','diagnostics.py','preserved_tree.py','default_restore.py','app_icon.py','app.ico','sidebar_state.py','ui_support.py','fs_paths.py','codex_data.py','gui.py','portable_start.py','启动工具.cmd','命令行.cmd',
            'README.md','操作步骤.md','THIRD_PARTY_NOTICES.md','AGENTS.md','.gitignore')
 
 def sha(path):

@@ -10,6 +10,8 @@ import subprocess
 import uuid
 from fs_paths import Path
 import codex_data as c
+import diagnostics as diag
+import preserved_tree
 
 FORMAT='qingbai-default-transaction-v1'
 DATA={*c.ASSETS,c.STATE,c.HISTORY,c.GLOBAL,'session_index.jsonl','qingbai-restore-report.json'}
@@ -23,13 +25,22 @@ def verified_home():
 
 def running_clients():
     if os.name!='nt':raise c.DataError('默认实例迁移目前只支持 Windows。')
-    command="$ErrorActionPreference='Stop'; @(Get-Process | Where-Object {$_.ProcessName -match '(?i)codex|chatgpt|cockpit' -and $_.ProcessName -ne 'codex-windows-sandbox-service'} | ForEach-Object {$_.ProcessName}) | ConvertTo-Json -Compress"
+    command="$ErrorActionPreference='Stop'; @(Get-Process | Where-Object {$_.ProcessName -match '(?i)codex|chatgpt|cockpit'} | ForEach-Object {$_.ProcessName}) | ConvertTo-Json -Compress"
     result=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',command],capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:raise c.DataError('无法可靠检查客户端是否退出，暂不修改默认实例。')
-    text=result.stdout.decode('utf-8-sig').strip()
-    if not text:return []
-    value=json.loads(text)
-    return value if isinstance(value,list) else [value]
+    try:
+        text=result.stdout.decode('utf-8-sig').strip()
+        if not text:return []
+        value=json.loads(text)
+        names=value if isinstance(value,list) else [value]
+        if any(not isinstance(name,str) or not name.strip() for name in names):raise ValueError('invalid process names')
+    except (UnicodeError,ValueError) as error:
+        raise c.DataError('无法可靠读取客户端进程列表，暂不修改默认实例。') from error
+    # Exact executable names only; similarly named clients must still block.
+    auxiliary={'codex-windows-sandbox-service','codex-chrome-native-host'}
+    ignored=[name for name in names if name.lower() in auxiliary]
+    if ignored:diag.event('process.auxiliary_ignored',names=ignored)
+    return [name for name in names if name.lower() not in auxiliary]
 
 
 def require_closed():
@@ -38,24 +49,11 @@ def require_closed():
 
 
 def no_link(path):
-    path=Path(path)
-    for p in (path,*path.parents):
-        if p.is_symlink() or (hasattr(p,'is_junction') and p.is_junction()):raise c.DataError('默认实例迁移暂不支持链接或目录联接，请先核对路径：'+str(p))
+    return preserved_tree.no_link(path)
 
 
-def tree(path):
-    path=Path(path);no_link(path)
-    result={'dirs':[],'files':{}}
-    def walk(root):
-        for p in sorted(root.iterdir()):
-            no_link(p);rel=p.relative_to(path).as_posix()
-            if p.is_dir():result['dirs'].append(rel);walk(p)
-            elif p.is_file():
-                before=p.stat();digest=c.digest(p);after=p.stat()
-                if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):raise c.DataError('目录中的文件仍在变化，请退出客户端后重试。')
-                result['files'][rel]={'bytes':after.st_size,'sha256':digest}
-            else:raise c.DataError('存在不支持的文件类型：'+str(p))
-    walk(path);return result
+def tree(path,logical_root=None,allow_opaque_managed=False):
+    return preserved_tree.snapshot(path,managed,logical_root,allow_opaque_managed)
 
 
 def atomic_save(path,value):
@@ -63,6 +61,7 @@ def atomic_save(path,value):
     with stage.open('x',encoding='utf-8') as f:
         json.dump(value,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
     stage.replace(path)
+    diag.event('transaction.saved',path=str(path),phase=value.get('phase'),transaction_id=value.get('id'))
 
 
 def pid_alive(pid):
@@ -111,12 +110,13 @@ def persistent_path_blockers(home):
     return issues
 
 
-def preview(bundle,profile_id=None,mappings=()):
+def preview(bundle,profile_id=None,mappings=(),repair=False):
     home=verified_home()
+    diag.runtime_context(home)
     if not home.is_dir():raise c.DataError('默认实例目录不存在。请先直接打开官方客户端，正常登录目标个人账号，然后完全退出。')
     if c.within(bundle,home) or c.within(home,bundle):raise c.DataError('备份目录必须与默认实例分开保存。')
     temporary=paths(home,uuid.uuid4().hex)['stage']
-    plan=c.restore_preview(bundle,temporary,profile_id,home/c.GLOBAL,mappings)[0]
+    plan=c.restore_preview(bundle,temporary,profile_id,home/c.GLOBAL,mappings,repair=True)[0] if repair else c.restore_preview(bundle,temporary,profile_id,home/c.GLOBAL,mappings)[0]
     manifest=c.load(Path(bundle)/'manifest.json');source=Path(bundle)/'profiles'/plan['profile']
     with contextlib.closing(c.ro(source/c.STATE)) as db:source_ids={r[0] for r in db.execute('select id from threads')}
     destination_statistics=None;only=0
@@ -133,6 +133,11 @@ def preview(bundle,profile_id=None,mappings=()):
                 target_only_threads=only,running_clients=clients,
                 can_restore=plan['can_restore'] and not clients and not blockers,
                 default_notice='以所选备份替换默认实例的记录，不自动合并。默认目录的全部旧文件会原样保留为同盘回退副本；其登录、配置、技能和插件复制到新默认目录。旧目录中同一聊天也可能有更新消息，请核对备份时间。')
+    if repair:
+        if mappings or len(manifest['profiles'])!=1 or Path(plan['source_home']).resolve()!=home:
+            raise c.DataError('修正仅支持当前默认目录的单来源备份，不支持跨目录合并或路径映射。')
+        plan.update(mode='default-home-repair',default_notice='只修正当前默认目录内已有项目和聊天的显示关联；不合并其他目录，不改聊天正文、历史、模型配置或登录。替换前完整保留旧目录，可回退。')
+    diag.event('default.preflight',can_restore=plan['can_restore'],running_clients=clients,blockers=blockers,target_only_threads=only)
     return plan
 
 
@@ -161,39 +166,52 @@ def relocate(stage,home):
 def checkpoint(_name):pass
 
 
-def apply(bundle,profile_id=None,mappings=(),confirm_replace=False,expected_preview=None):
+def apply(bundle,profile_id=None,mappings=(),confirm_replace=False,expected_preview=None,repair=False,expected_original=None):
     if not confirm_replace:raise c.DataError('写入默认实例必须明确确认替换，并先完成预览。')
     home=verified_home();require_closed()
     with locked(home):
-        plan=preview(bundle,profile_id,mappings)
+        plan=preview(bundle,profile_id,mappings,repair=True) if repair else preview(bundle,profile_id,mappings)
         if not plan['can_restore']:
             if plan.get('default_blockers'):raise c.DataError('；'.join(plan['default_blockers']))
             if plan.get('unresolved_assignment_conflicts') or plan.get('unresolved_sidebar_conflicts'):raise c.DataError('项目或侧栏归属存在冲突，请先处理预览提示。')
             raise c.DataError(plan.get('sidebar_message') or plan['account_state'].get('message') or '恢复条件未满足。')
         if expected_preview is not None and expected_preview!=plan['default_preview_marker']:raise c.DataError('默认实例或备份在预览后发生变化，请重新预览。')
-        baseline=tree(home);identifier=uuid.uuid4().hex;p=paths(home,identifier)
+        baseline=tree(home,allow_opaque_managed=not repair)
+        if repair:
+            import local_repair
+            if not expected_original or local_repair.fingerprint(baseline)!=expected_original:
+                raise c.DataError('默认目录在修正预览后发生变化，请重新备份并检查。')
+            local_repair.validate_snapshot(bundle,plan['profile'],home)
+        identifier=uuid.uuid4().hex;p=paths(home,identifier)
         needed=plan['backup_bytes']+sum(v['bytes'] for k,v in baseline['files'].items() if not managed(k.split('/')[0]))
-        if shutil.disk_usage(home.parent).free<needed+64*1024**2:raise c.DataError('默认实例所在磁盘空间不足，尚未修改数据。')
+        free=shutil.disk_usage(home.parent).free
+        diag.event('default.space_checked',required_bytes=needed,free_bytes=free)
+        if free<needed+64*1024**2:raise c.DataError('默认实例所在磁盘空间不足，尚未修改数据。')
         record={'format':FORMAT,'id':identifier,'home':str(home),'phase':'preparing','before_tree':baseline,'created_at':c.stamp(),**{k:str(v) for k,v in p.items() if k!='journal'}}
         atomic_save(p['journal'],record)
         try:
-            c.restore(bundle,p['stage'],plan['profile'],home/c.GLOBAL,mappings)
-            for item in home.iterdir():
-                if managed(item.name):continue
-                if item.is_dir():shutil.copytree(item,p['stage']/item.name)
-                else:c.stable_copy(item,p['stage']/item.name)
+            if repair:c.restore(bundle,p['stage'],plan['profile'],home/c.GLOBAL,mappings,repair=True)
+            else:c.restore(bundle,p['stage'],plan['profile'],home/c.GLOBAL,mappings)
+            preserved_tree.copy_retained(home,p['stage'],baseline,managed)
+            if repair:
+                for relative in baseline['files']:
+                    if managed(relative.split('/')[0]) and not (p['stage']/relative).exists() and relative not in (c.STATE+'-wal',c.STATE+'-shm',c.HISTORY+'-wal',c.HISTORY+'-shm','qingbai-restore-report.json'):
+                        c.stable_copy(home/relative,p['stage']/relative)
             relocate(p['stage'],home)
+            if repair:local_repair.verify_repaired(Path(bundle)/'profiles'/plan['profile'],p['stage'])
             if c.conversation_statistics(p['stage'])!=plan['conversation_statistics']:raise c.DataError('默认实例暂存副本数量核对失败。')
             # Generated global state changes; all other non-data files are byte-identical.
             for rel,value in baseline['files'].items():
                 if not managed(rel.split('/')[0]) and c.digest(p['stage']/rel)!=value['sha256']:raise c.DataError('配置或登录文件保留校验失败。')
-            result={**plan,'status':'default-restored','completed_at':c.stamp(),'rollback_backup':str(p['backup']),'transaction':str(p['journal']),'statistics_verified':True,
-                    'restored_files':sum(v.is_file() for v in p['stage'].rglob('*')),'restored_bytes':sum(v.stat().st_size for v in p['stage'].rglob('*') if v.is_file()),
-                    'default_notice':plan['default_notice']}
+            staged=tree(p['stage'],home)
+            if staged.get('links',{})!=baseline.get('links',{}):raise c.DataError('插件或技能链接保留校验失败，尚未切换。')
+            result={**plan,'status':'default-repaired' if repair else 'default-restored','repair_payload_verified':repair,'completed_at':c.stamp(),'rollback_backup':str(p['backup']),'transaction':str(p['journal']),'statistics_verified':True,
+                    'restored_files':sum(name!='qingbai-restore-report.json' for name in staged['files']),'restored_bytes':sum(v['bytes'] for name,v in staged['files'].items() if name!='qingbai-restore-report.json'),'preserved_links':len(staged.get('links',{})),
+                    'unverified_old_assets':list(baseline.get('opaque_managed',{})),'preserved_external_skill_links':sum(bool(info.get('external')) for info in staged.get('links',{}).values()),'default_notice':plan['default_notice']}
             c.save(p['stage']/'qingbai-restore-report.json',result)
-            record.update(phase='prepared',installed_tree=tree(p['stage']));atomic_save(p['journal'],record)
+            record.update(phase='prepared',installed_tree=tree(p['stage'],home));atomic_save(p['journal'],record)
             require_closed()
-            if tree(home)!=baseline:raise c.DataError('默认实例在准备期间发生变化，已停止，尚未切换。')
+            if tree(home,allow_opaque_managed=True)!=baseline:raise c.DataError('默认实例在准备期间发生变化，已停止，尚未切换。')
             checkpoint('before_backup')
             home.rename(p['backup']);record['phase']='old-retained';atomic_save(p['journal'],record)
             checkpoint('after_backup');require_closed()
@@ -203,11 +221,12 @@ def apply(bundle,profile_id=None,mappings=(),confirm_replace=False,expected_prev
             if tree(home)!=record['installed_tree']:raise c.DataError('切换后的文件核对失败，请保留事务记录。')
             record['phase']='complete';atomic_save(p['journal'],record)
             return result
-        except Exception:
+        except Exception as failure:
+            diag.exception('default.install_failed',failure)
             # Roll back only our known unchanged install; never overwrite an unexpected directory.
             try:
                 require_closed()
-                if p['backup'].exists() and tree(p['backup'])==baseline:
+                if p['backup'].exists() and tree(p['backup'],home,allow_opaque_managed=True)==baseline:
                     if home.exists():
                         if record.get('installed_tree')!=tree(home):raise c.DataError('默认路径已发生变化，不能自动回退。')
                         home.rename(p['quarantine'])
@@ -215,6 +234,7 @@ def apply(bundle,profile_id=None,mappings=(),confirm_replace=False,expected_prev
                 elif not p['backup'].exists():record['phase']='failed-before-switch'
                 atomic_save(p['journal'],record)
             except Exception as error:
+                diag.exception('default.recovery_failed',error)
                 record['phase']='needs-recovery';record['recovery_message']=str(error);atomic_save(p['journal'],record)
             raise
 
@@ -230,13 +250,13 @@ def rollback(journal,preserve_changes=False):
     if journal!=p['journal'] or any(record.get(k)!=str(p[k]) for k in ('stage','backup','quarantine')):raise c.DataError('事务路径不匹配，已停止回退。')
     for path in p.values():no_link(path)
     with locked(home):
-        if not p['backup'].is_dir() or tree(p['backup'])!=record['before_tree']:raise c.DataError('原默认目录回退副本缺失或已被修改，不能回退。')
-        current=tree(home) if home.exists() else None
+        if not p['backup'].is_dir() or tree(p['backup'],home,allow_opaque_managed=True)!=record['before_tree']:raise c.DataError('原默认目录回退副本缺失或已被修改，不能回退。')
+        current=tree(home,allow_opaque_managed=preserve_changes) if home.exists() else None
         if current is not None and current!=record.get('installed_tree') and not preserve_changes:raise c.DataError('新默认实例已经发生变化。请先备份，或明确选择保留新目录后回退。')
         if p['quarantine'].exists():raise c.DataError('回退保留目录已存在，请先检查，不能覆盖。')
         require_closed()
         if home.exists():
-            if tree(home)!=current:raise c.DataError('新默认实例仍在变化，已停止回退。')
+            if tree(home,allow_opaque_managed=preserve_changes)!=current:raise c.DataError('新默认实例仍在变化，已停止回退。')
             home.rename(p['quarantine'])
         try:p['backup'].rename(home)
         except Exception:
@@ -251,15 +271,18 @@ def main():
     parser.add_argument('command',choices=('preview','restore','rollback'));parser.add_argument('path');parser.add_argument('--profile')
     parser.add_argument('--preserve-changes',action='store_true',help='Keep changed new home in its entirety before restoring old default');parser.add_argument('--confirm-replace',action='store_true');parser.add_argument('--map',action='append',default=[])
     args=parser.parse_args();mappings=[]
+    import ui_support
+    diag.configure(version=c.VERSION,settings=ui_support.settings_file())
     for value in args.map:
         if '=' not in value:parser.error('Mappings require OLD=NEW')
         old,new=value.split('=',1)
         if not old or not Path(new).is_absolute():parser.error('Mappings require absolute destination')
         mappings.append((old,new))
     try:
-        if args.command=='preview':result=preview(args.path,args.profile,mappings)
-        elif args.command=='restore':result=apply(args.path,args.profile,mappings,args.confirm_replace)
-        else:result=rollback(args.path,args.preserve_changes)
+        with diag.operation('default.'+args.command,path=args.path):
+            if args.command=='preview':result=preview(args.path,args.profile,mappings)
+            elif args.command=='restore':result=apply(args.path,args.profile,mappings,args.confirm_replace)
+            else:result=rollback(args.path,args.preserve_changes)
         print(json.dumps(result,ensure_ascii=False,indent=2));return 0
     except Exception as error:print('STOP: '+str(error),file=__import__('sys').stderr);return 1
 

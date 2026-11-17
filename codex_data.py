@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 import contextlib
-import datetime as dt
+import app_time
 import hashlib
 import json
 import os
@@ -15,8 +15,9 @@ import sys
 import time
 import uuid
 import zipfile
+import diagnostics as diag
 
-VERSION = '1.1.0'
+VERSION = '1.3.0'
 FORMAT = 'qingbai-codex-local-v1'
 STATE = 'state_5.sqlite'
 HISTORY = 'thread_history_1.sqlite'
@@ -30,9 +31,10 @@ class DataError(Exception):
     pass
 
 def stamp():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+    return app_time.stamp()
 
 def emit(message):
+    diag.event('progress',message=message)
     print(message, flush=True)
 
 def load(path):
@@ -624,7 +626,7 @@ def conversation_statistics(home):
     return {'projects':projects,'threads':total,'main_chats':chats,'main_active':chats-archived,'main_archived':archived,'internal_threads':total-chats}
 
 
-def restore_preview(bundle, target, profile_id=None, account_state=None, mappings=()):
+def restore_preview(bundle, target, profile_id=None, account_state=None, mappings=(), repair=False):
     bundle = Path(bundle).resolve()
     manifest = load(bundle/'manifest.json')
     if manifest.get('format') != FORMAT or manifest.get('status') != 'complete':
@@ -656,6 +658,11 @@ def restore_preview(bundle, target, profile_id=None, account_state=None, mapping
         global_state[CONTENT_OWNER] = owner
         key = 'app-server-projects-migration-by-host'
         global_state[OWNER_VALUE_PREFIX+key+':'+owner] = global_state.pop(key)
+    if repair:
+        if mappings:raise DataError('单目录修正不支持代码路径映射。')
+        from local_repair import preserve_preferences
+        global_state=preserve_preferences(load(bundle/'profiles'/pid/GLOBAL),global_state)
+        report.update(cloud_backed_projects_as_local_copies=[],repair_preserves_preferences=True)
     public_status = {k:v for k,v in status.items() if k != 'owner'}
     statistics=conversation_statistics(bundle/'profiles'/pid)
     files=[f for f in manifest.get('files',[]) if f['path'].startswith('profiles/'+pid+'/')]
@@ -667,10 +674,10 @@ def restore_preview(bundle, target, profile_id=None, account_state=None, mapping
             'can_restore':status['ready'] and not report['unresolved_assignment_conflicts'] and not report['unresolved_sidebar_conflicts'] and report['sidebar_account_ready'],'account_state':public_status}, global_state, assignments
 
 
-def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
+def restore(bundle, target, profile_id=None, account_state=None, mappings=(), repair=False):
     bundle = Path(bundle).resolve()
     verify(bundle)
-    plan, globals_, assignments = restore_preview(bundle,target,profile_id,account_state,mappings)
+    plan, globals_, assignments = restore_preview(bundle,target,profile_id,account_state,mappings,repair=repair)
     if plan['unresolved_assignment_conflicts']:
         raise DataError('项目归属存在无法自动确认的冲突，已停止恢复。请先核对预览中的 unresolved_assignment_conflicts；未写入目标目录。')
     if plan['unresolved_sidebar_conflicts']:
@@ -701,19 +708,24 @@ def restore(bundle, target, profile_id=None, account_state=None, mappings=()):
                 db.execute('UPDATE threads SET project_id=? WHERE id=?',(pid,tid))
             for member in plan['sidebar_thread_memberships']:
                 db.execute('UPDATE threads SET thread_section_id=?,section_position=? WHERE id=?',(member['section_id'],member['position'],member['thread_id']))
-            for pid,metadata in db.execute('SELECT id,metadata FROM projects').fetchall():
-                metadata = json.loads(metadata or '{}')
-                metadata = {k:v for k,v in metadata.items() if not k.startswith('codex.chatGptBacking')}
-                db.execute('UPDATE projects SET metadata=? WHERE id=?',(json.dumps(metadata),pid))
-            for pid,pos,path in db.execute('SELECT project_id,position,path FROM project_roots').fetchall():
-                db.execute('UPDATE project_roots SET path=? WHERE project_id=? AND position=?',
-                           (rebase_path(path,mappings),pid,pos))
-            for tid,cwd in db.execute('SELECT id,cwd FROM threads').fetchall():
-                db.execute('UPDATE threads SET cwd=? WHERE id=?',(rebase_path(cwd,mappings),tid))
-            # Remote enrollment is not part of an isolated offline test profile.
-            db.execute('DELETE FROM remote_control_enrollments')
+            if not repair:
+                for pid,metadata in db.execute('SELECT id,metadata FROM projects').fetchall():
+                    metadata = json.loads(metadata or '{}')
+                    metadata = {k:v for k,v in metadata.items() if not k.startswith('codex.chatGptBacking')}
+                    db.execute('UPDATE projects SET metadata=? WHERE id=?',(json.dumps(metadata),pid))
+                for pid,pos,path in db.execute('SELECT project_id,position,path FROM project_roots').fetchall():
+                    db.execute('UPDATE project_roots SET path=? WHERE project_id=? AND position=?',
+                               (rebase_path(path,mappings),pid,pos))
+                for tid,cwd in db.execute('SELECT id,cwd FROM threads').fetchall():
+                    db.execute('UPDATE threads SET cwd=? WHERE id=?',(rebase_path(cwd,mappings),tid))
+                # Remote enrollment is not part of an isolated offline test profile.
+                db.execute('DELETE FROM remote_control_enrollments')
             db.commit()
         save(stage/GLOBAL,globals_)
+        if repair:
+            from local_repair import verify_repaired
+            verify_repaired(profile,stage)
+            plan['repair_payload_verified']=True
         checks = check_databases(stage,str(target))
         actual_statistics=conversation_statistics(stage)
         if actual_statistics!=plan['conversation_statistics']:
@@ -872,8 +884,14 @@ def main():
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (DataError, OSError, sqlite3.Error, ValueError) as error:
+        diag.exception('cli.failed',error)
         print('STOP: '+str(error), file=sys.stderr)
         return 1
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    import ui_support
+    diag.configure(version=VERSION,settings=ui_support.settings_file())
+    with diag.operation('cli',command=sys.argv[1] if len(sys.argv)>1 else None):
+        code=main()
+        diag.event('cli.finished',exit_code=code)
+    raise SystemExit(code)

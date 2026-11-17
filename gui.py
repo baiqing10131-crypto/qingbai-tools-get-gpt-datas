@@ -13,6 +13,9 @@ import codex_data as core
 import ui_support as ui
 import app_icon
 import default_restore as default_core
+import diagnostics as diag
+import app_time
+import local_repair as repair_core
 
 BASE=Path(__file__).resolve().parent
 
@@ -28,11 +31,15 @@ class QueueWriter(io.TextIOBase):
 class App:
     def __init__(self,root,settings_path=None,workspace_dir=None,auto_discover=True):
         self.root=root;self.events=queue.Queue();self.buttons=[];self.inputs=[]
-        self.busy=False;self._last_preview=None;self._after=None
+        self.busy=False;self._last_preview=None;self._after=None;self._repair_plan=None
         self._profile_ids=[];self._profiles_bundle=None;self._profiles=[]
         self._sources={};self._accounts=[];self._mapping_rows=[];self._last_zip=None
         self.settings_path=Path(settings_path) if settings_path is not None else ui.settings_file()
         warning=''
+        try:app_time.read_setting(self.settings_path)
+        except (OSError,ValueError) as e:warning='时区设置无法读取，暂用 UTC+08:00。原设置已保留。 '+str(e)
+        self.diagnostic_log=diag.configure(self.settings_path.parent/'logs',core.VERSION)
+        if auto_discover:diag.runtime_context()
         try:work=Path(workspace_dir) if workspace_dir is not None else ui.read_workspace(self.settings_path)
         except core.DataError as e:work=ui.default_workspace();warning=str(e)
         self.restore_mode=tk.StringVar(value='new')
@@ -40,20 +47,23 @@ class App:
         self.workspace=tk.StringVar(value=str(work.resolve()))
         self.bundle=tk.StringVar(value=self.latest_bundle())
         self.target=tk.StringVar(value=str(ui.new_output(self.paths()['restored'],'codex')))
-        self.account=tk.StringVar(value=str(Path.home()/'.codex'/core.GLOBAL))
+        self.account=tk.StringVar(value=str(Path(os.environ.get('CODEX_HOME',Path.home()/'.codex'))/core.GLOBAL))
         self.account_choice=tk.StringVar();self.profile=tk.StringVar()
         self.mapping_enabled=tk.BooleanVar(value=False);self.old_path=tk.StringVar();self.new_path=tk.StringVar()
         self.status=tk.StringVar(value='就绪。先选择工作目录，再进入备份或恢复。')
         self.zip_hint=tk.StringVar();self.backup_hint=tk.StringVar();self.profile_hint=tk.StringVar();self.restore_hint=tk.StringVar()
         self.profile_single=tk.StringVar(value='请先选择一份完整备份。')
         self.account_path=tk.StringVar();self.advanced=tk.BooleanVar(value=False)
+        self.restore_settings_visible=tk.BooleanVar(value=False)
         app_icon.install(root,BASE)
         root.title('清柏 · Codex 本地记录备份');root.geometry('1120x900');root.minsize(960,720)
         self.frame=ttk.Frame(root,padding=14);self.frame.pack(fill='both',expand=True)
         header=ttk.Frame(self.frame);header.pack(fill='x')
         ttk.Label(header,text='Codex 本地记录备份与恢复',font=('Microsoft YaHei UI',17,'bold')).pack(side='left')
         ttk.Label(header,text='  '+core.VERSION).pack(side='left')
-        self.button(header,'详细操作手册',self.show_manual,locked=False).pack(side='right')
+        more=ttk.Menubutton(header,text='更多操作');more.pack(side='right')
+        self.more_menu=tk.Menu(more,tearoff=False);more.configure(menu=self.more_menu)
+        for text,fn in [('显示时区…',self.choose_timezone),('打开日志文件夹',self.open_logs),('查看详细结果',self.show_details),('详细操作手册',self.show_manual),('选择已解包的备份目录',self.choose_bundle),('仅检查恢复条件',self.preview),('重新校验备份',self.verify),('额外生成一份 ZIP',lambda:self.pack(force=True)),('回退默认实例…',self.rollback_default)]:self.more_menu.add_command(label=text,command=fn)
         ttk.Label(self.frame,text='本地备份与恢复；可选新目录演练或离线迁入默认实例，原默认数据保留回退副本。').pack(anchor='w',pady=(4,8))
         workbox=ttk.LabelFrame(self.frame,text='工作目录 · 升级工具后继续使用',padding=8);workbox.pack(fill='x')
         self.entry(workbox,self.workspace,readonly=True).pack(side='left',fill='x',expand=True)
@@ -62,19 +72,22 @@ class App:
         self.pages=ttk.Notebook(self.frame);self.pages.pack(fill='both',expand=True,pady=8)
         backup=self.page('备份');restore=self.page('恢复')
         self.build_backup(backup);self.build_restore(restore)
+        repair=self.page('修正');self.build_repair(repair);self.pages.select(2)
         resultbar=ttk.Frame(self.frame);resultbar.pack(fill='x')
         ttk.Label(resultbar,textvariable=self.status,wraplength=1000).pack(side='left',fill='x',expand=True)
         self.progress=ttk.Progressbar(resultbar,mode='indeterminate',length=130);self.progress.pack(side='right')
         self.results=ttk.Notebook(self.frame);self.results.pack(fill='both',pady=(6,0))
         self.friendly=self.result_text('操作结果',9);self.log=self.result_text('原始详情',9)
+        self.results.hide(1)
         self.bundle.trace_add('write',lambda *_:self.bundle_changed())
         for v in (self.target,self.account,self.profile,self.mapping_enabled,self.old_path,self.new_path,self.restore_mode):v.trace_add('write',lambda *_:self.invalidate_preview())
         self.account.trace_add('write',lambda *_:self.refresh_hints())
         self.refresh_profiles();self.refresh_hints()
         if auto_discover:self.refresh_sources()
         if warning:self.set_friendly(warning)
-        else:self.set_friendly('备份：自动发现后默认勾选全部来源，请先盘点并确认。\n恢复：先选择备份，再按步骤设置目标账号和恢复目录。\n旧工具目录中的备份可手动选择，程序不会自动搬动已有文件。')
+        else:self.set_friendly('备份：选择来源后点击“备份并生成 ZIP”，自动盘点、导出、校验和打包。\n恢复：选择备份和恢复方式，点击恢复即可自动检查；替换默认实例前会再次确认。\n详细日志已自动保存，可从“更多操作”打开。')
         root.protocol('WM_DELETE_WINDOW',self.close)
+        root.report_callback_exception=self.callback_error
         self._after=root.after(100,self.drain)
         root.bind('<Destroy>',self.on_destroy,add='+')
 
@@ -83,13 +96,13 @@ class App:
             if Path(self.target.get()).resolve()!=default_core.default_home().resolve():
                 self._new_target=self.target.get();self._new_account=self.account.get()
             self.target.set(str(default_core.default_home()));self.account.set(str(default_core.default_home()/core.GLOBAL))
-            self.target_editor.configure(state='readonly');self.account_combo.state(['disabled']);self.restore_button.configure(text='迁入默认实例')
+            self.target_editor.configure(state='readonly');self.account_combo.state(['disabled']);self.restore_button.configure(text='检查并迁入默认实例')
             self.account_choice.set('默认实例（保留本机当前登录）')
         else:
             if self._new_target:self.target.set(self._new_target)
             if self._new_account:self.account.set(self._new_account)
-            self.target_editor.configure(state='normal');self.account_combo.state(['!disabled']);self.refresh_accounts();self.restore_button.configure(text='恢复到新目录')
-        self.invalidate_preview();self.refresh_hints()
+            self.target_editor.configure(state='normal');self.account_combo.state(['!disabled']);self.refresh_accounts();self.restore_button.configure(text='检查并恢复到新目录')
+        self.toggle_restore_settings();self.invalidate_preview();self.refresh_hints()
     def paths(self):return ui.workspace_paths(self.workspace.get())
     def button(self,parent,text,command,locked=True):
         b=ttk.Button(parent,text=text,command=command)
@@ -130,59 +143,90 @@ class App:
         self.entry(row,var).pack(side='left',fill='x',expand=True)
         self.button(row,'选择…',command).pack(side='left',padx=(6,0));return row
 
+    def build_repair(self,parent):
+        box=self.step(parent,'修正默认实例的聊天显示','仅处理默认目录里已有的各账号记录。聊天正文、历史、登录和模型设置保持不变；不合并其他目录。')
+        self.note(box,'来源与修正位置：'+str(default_core.default_home()))
+        self.note(box,'先保存工作并完全退出客户端和 Cockpit。浏览器辅助进程无需手动结束。')
+        box=self.step(parent,'① 备份并检查','自动导出默认目录并生成 ZIP，检查数据结构、历史完整性和项目关联。此步骤不替换原目录。')
+        self.button(box,'备份并检查修正',self.prepare_repair).pack(anchor='w')
+        box=self.step(parent,'② 确认修正','检查通过后，保留整个旧默认目录，再把校验通过的修正结果放回默认路径。原目录及事务记录均保留，支持回退。')
+        self.repair_button=self.button(box,'确认修正默认实例',self.apply_repair);self.repair_button.pack(anchor='w')
+        self.repair_button.configure(state='disabled')
+        self.note(box,'完成后从开始菜单正常打开客户端。需要撤销时，退出客户端并使用“更多操作 → 回退默认实例…”。')
+    def sync_repair_button(self):
+        if hasattr(self,'repair_button'):
+            self.repair_button.configure(state='normal' if not self.busy and self._repair_plan and self._repair_plan.get('can_restore') else 'disabled')
+    def prepare_repair(self):
+        if self.busy:return
+        self._repair_plan=None;self.sync_repair_button()
+        try:
+            out=ui.new_output(self.paths()['backups'],'repair');archives=self.paths()['archives']
+            ui.ensure_output_location(out,self.protected())
+        except (OSError,ValueError,core.DataError) as error:self.show_error(str(error));return
+        def done(result):
+            self.use_bundle(result);self.pack_finished(result)
+            self._repair_plan=result if result.get('can_restore') else None;self.sync_repair_button()
+            if not self._repair_plan:self.status.set('备份已保留，修正条件未通过；请查看操作结果。')
+        self.task('备份并检查修正',lambda:repair_core.prepare(out,archives),done)
+    def apply_repair(self):
+        if self.busy:return
+        plan=self._repair_plan
+        if not plan or not plan.get('can_restore'):
+            self.show_error('请先完成“备份并检查修正”。');return
+        stats=plan.get('conversation_statistics',{})
+        message='修正位置：'+plan['target']+f"\n项目 {stats.get('projects',0)} 个；主要聊天 {stats.get('main_chats',0)} 条（归档 {stats.get('main_archived',0)} 条）。"+'\n备份 ZIP：'+plan['zip']+'\n\n只修正本目录中的显示关联，不合并其他目录。聊天正文、历史、登录和模型设置保持不变。完整旧目录会保留，可回退。\n确认目标个人账号已登录且客户端和 Cockpit 已完全退出，继续修正吗？'
+        if not messagebox.askyesno('确认修正默认实例',message):return
+        self._repair_plan=None;self.sync_repair_button()
+        self.task('修正默认实例',lambda:repair_core.apply(plan,confirm=True),lambda result:self.refresh_hints())
+
     def build_backup(self,parent):
-        box=self.step(parent,'① 选择要备份的数据','自动发现默认实例、当前 CODEX_HOME 和 Cockpit 登记的实例。默认勾选全部；同一目录只列一次。')
+        box=self.step(parent,'选择备份来源','自动发现本机实例；可取消不需要的来源。同一目录只备份一次。')
         row=ttk.Frame(box);row.pack(fill='x')
-        for text,fn in [('重新发现',self.refresh_sources),('手动添加目录',self.add_source),('全选',lambda:self.select_sources(True)),('全不选',lambda:self.select_sources(False))]:self.button(row,text,fn).pack(side='left',padx=(0,5))
+        self.button(row,'刷新来源',self.refresh_sources).pack(side='left',padx=(0,6))
+        self.button(row,'添加其他目录',self.add_source).pack(side='left')
         cols=('selected','name','path','projects','chats','archived')
-        self.sources_tree=ttk.Treeview(box,columns=cols,show='headings',height=4,selectmode='browse')
-        for name,title,width in zip(cols,('备份','实例','完整数据目录','项目','主要聊天','其中归档'),(45,110,460,65,75,75)):
+        self.sources_tree=ttk.Treeview(box,columns=cols,show='headings',height=5,selectmode='browse')
+        for name,title,width in zip(cols,('备份','实例','数据目录','项目','主要聊天','其中归档'),(45,110,460,65,75,75)):
             self.sources_tree.heading(name,text=title);self.sources_tree.column(name,width=width,minwidth=40,stretch=name=='path')
         self.sources_tree.pack(fill='x',pady=5);self.sources_tree.bind('<Button-1>',self.toggle_source)
         self.sources_tree.bind('<space>',self.toggle_source_key)
-        self.note(box,'这里选的是数据目录，不是账号。同一目录内各账号留下的本地记录一起备份；未下载的云端记录不在范围内。')
-        box=self.step(parent,'② 盘点并确认','查看各来源的项目和聊天数量。归档包含在主要聊天中；多个目录可能保存相同记录，数量不直接相加去重。')
-        self.button(box,'盘点所选来源',self.scan).pack(anchor='w')
-        box=self.step(parent,'③ 导出并校验','请先保存工作并退出相关 Codex 实例，避免备份过程中继续写入。每次导出创建独立备份。')
+        self.note(box,'备份本地项目登记、聊天和附件；项目代码及未下载的云端记录不在备份范围内。')
+        box=self.step(parent,'开始备份','保存工作后退出需要备份的实例。盘点、导出、完整校验和 ZIP 打包会自动完成。')
         row=ttk.Frame(box);row.pack(fill='x')
-        self.button(row,'导出并校验',self.export).pack(side='left')
-        self.button(row,'选择已有备份',self.choose_bundle).pack(side='left',padx=6)
-        self.button(row,'重新校验所选备份',self.verify).pack(side='left',padx=6)
+        self.button(row,'备份并生成 ZIP',self.backup).pack(side='left')
+        self.button(row,'打开备份文件夹',self.open_archives,locked=False).pack(side='left',padx=8)
         ttk.Label(box,textvariable=self.backup_hint,wraplength=890).pack(anchor='w',pady=4)
-        box=self.step(parent,'④ 打包并保存','同一份备份再次打包时，先校验并使用已有 ZIP。需要额外副本时选择“另打包一份”。')
-        row=ttk.Frame(box);row.pack(fill='x')
-        self.button(row,'打包 ZIP／使用已有 ZIP',self.pack).pack(side='left')
-        self.button(row,'另打包一份',lambda:self.pack(force=True)).pack(side='left',padx=6)
-        self.button(row,'打开 ZIP 所在文件夹',self.open_archives,locked=False).pack(side='left')
         ttk.Label(box,textvariable=self.zip_hint,wraplength=890).pack(anchor='w',pady=4)
 
     def build_restore(self,parent):
-        modebox=self.step(parent,'恢复方式','新目录用于演练；默认实例模式需要完全退出客户端和 Cockpit，并保留整个原默认目录作为回退副本。')
-        for text,value in [('恢复到新目录（演练）','new'),('恢复到默认实例（直接正常启动客户端）','default')]:
-            control=ttk.Radiobutton(modebox,text=text,value=value,variable=self.restore_mode,command=self.mode_changed)
-            control.pack(anchor='w');self.inputs.append(control)
-        box=self.step(parent,'① 选择备份','选择数据备份 ZIP，或直接选择已经解包、包含 manifest.json 的备份目录。')
-        self.path_row(box,self.bundle,lambda:self.choose_bundle())
-        self.button(box,'选择 ZIP 并解包校验',self.unpack).pack(anchor='w')
-        box=self.step(parent,'② 选择备份中的实例','这里展示所选备份实际保存的来源，和当前电脑发现的实例列表不同。一次恢复一个来源，不自动合并多个目录。')
-        self.profile_label=ttk.Label(box,textvariable=self.profile_single,wraplength=890);self.profile_label.pack(anchor='w')
-        self.profile_choice=ttk.Combobox(box,textvariable=self.profile,state='readonly');self.inputs.append(self.profile_choice)
-        self.profile_stats=ttk.Label(box,textvariable=self.profile_hint,wraplength=890)
-        self.profile_stats.pack(anchor='w',pady=3)
-        box=self.step(parent,'③ 从已登录的实例读取目标账号信息','选择当前已登录了目标个人账号的实例。工具只读取它的账号视图标记，不读取登录令牌。恢复数据仍写到第④步的新目录，不写入这里选中的旧实例；后续在 Cockpit 绑定同一个个人账号。')
+        box=self.step(parent,'选择备份','选择 ZIP 后自动解包并校验；已解包的备份可从“更多操作”选择。')
         row=ttk.Frame(box);row.pack(fill='x')
+        self.entry(row,self.bundle,readonly=True).pack(side='left',fill='x',expand=True)
+        self.button(row,'选择备份 ZIP',self.unpack).pack(side='left',padx=(6,0))
+        self.profile_label=ttk.Label(box,textvariable=self.profile_single,wraplength=890);self.profile_label.pack(anchor='w',pady=(6,0))
+        self.profile_choice=ttk.Combobox(box,textvariable=self.profile,state='readonly');self.inputs.append(self.profile_choice)
+        self.profile_stats=ttk.Label(box,textvariable=self.profile_hint,wraplength=890);self.profile_stats.pack(anchor='w',pady=3)
+        box=self.step(parent,'选择恢复方式')
+        for title,value in [('恢复到新目录（保留当前实例）','new'),('迁入默认实例（退出客户端后操作，保留回退副本）','default')]:
+            control=ttk.Radiobutton(box,text=title,value=value,variable=self.restore_mode,command=self.mode_changed)
+            control.pack(anchor='w');self.inputs.append(control)
+        ttk.Label(box,textvariable=self.restore_hint,wraplength=890,foreground='#555555').pack(anchor='w',pady=4)
+        toggle=ttk.Checkbutton(box,text='更多恢复设置（账号、目录、代码位置）',variable=self.restore_settings_visible,command=self.toggle_restore_settings)
+        toggle.pack(anchor='w');self.inputs.append(toggle)
+        self.restore_settings=ttk.Frame(parent)
+        self.account_box=self.step(self.restore_settings,'目标账号','优先使用当前启动实例；只有一个可用账号视图时自动选择。这里不读取登录令牌。')
+        row=ttk.Frame(self.account_box);row.pack(fill='x')
         self.account_combo=ttk.Combobox(row,textvariable=self.account_choice,state='readonly');self.inputs.append(self.account_combo)
         self.account_combo.pack(side='left',fill='x',expand=True);self.account_combo.bind('<<ComboboxSelected>>',self.account_selected)
-        self.button(row,'刷新实例',self.refresh_accounts).pack(side='left',padx=5)
-        self.button(row,'高级：选择视图文件',self.toggle_advanced).pack(side='left')
-        self.advanced_row=ttk.Frame(box)
+        self.button(row,'重新发现',self.refresh_accounts).pack(side='left',padx=5)
+        self.button(row,'选择账号视图文件',self.choose_account).pack(side='left')
+        self.advanced_row=ttk.Frame(self.account_box)
         self.path_row(self.advanced_row,self.account,self.choose_account)
-        ttk.Label(box,textvariable=self.account_path,wraplength=890).pack(anchor='w',pady=3)
-        box=self.step(parent,'④ 设置恢复后的数据目录','新目录模式：选择尚不存在的新路径。默认实例模式：固定使用本机 .codex，迁移前自动保留整个原目录作为回退副本。')
-        target_row=self.path_row(box,self.target,self.choose_target)
+        ttk.Label(self.account_box,textvariable=self.account_path,wraplength=890).pack(anchor='w',pady=3)
+        self.target_box=self.step(self.restore_settings,'新目录位置','自动生成尚不存在的独立目录；已有目录不会被覆盖。')
+        target_row=self.path_row(self.target_box,self.target,self.choose_target)
         self.target_editor=target_row.winfo_children()[0]
-        ttk.Label(box,textvariable=self.restore_hint,wraplength=890,foreground='#555555').pack(anchor='w')
-        box=self.step(parent,'⑤ 项目代码位置是否改变','代码位置没变，或暂时只查看聊天时，不用填写。路径映射只更新项目的代码位置，不搬代码、不补聊天。')
+        box=self.step(self.restore_settings,'项目代码位置（可选）','代码位置没变，或只查看聊天时，无需填写。此设置不搬动代码。')
         checkbox=ttk.Checkbutton(box,text='代码位置改变，需要填写旧路径和新路径',variable=self.mapping_enabled,command=self.show_mapping)
         checkbox.pack(anchor='w');self.inputs.append(checkbox)
         self.mapping_box=ttk.Frame(box)
@@ -191,22 +235,43 @@ class App:
         ttk.Label(row,text='新路径').pack(side='left');self.entry(row,self.new_path).pack(side='left',fill='x',expand=True,padx=4)
         self.button(row,'添加',self.add_mapping).pack(side='left')
         self.mapping_tree=ttk.Treeview(self.mapping_box,columns=('old','new'),show='headings',height=2)
-        for col,title in (('old','原电脑代码路径'),('new','这台电脑代码路径')):self.mapping_tree.heading(col,text=title);self.mapping_tree.column(col,width=390)
+        for col,title in (('old','原代码路径'),('new','新代码路径')):self.mapping_tree.heading(col,text=title);self.mapping_tree.column(col,width=390)
         self.mapping_tree.pack(fill='x',pady=4)
         self.button(self.mapping_box,'删除选中映射',self.remove_mapping).pack(anchor='w')
-        self.note(self.mapping_box,'例如：旧路径 E:\\work_code，新路径 D:\\work_code。代码文件需另行复制；工具、ZIP 和恢复目录不填在这里。')
-        box=self.step(parent,'⑥ 预览并恢复','先预览确认可以恢复，再生成新副本。修改来源、账号、目标目录或映射后，需要重新预览。')
-        row=ttk.Frame(box);row.pack(fill='x')
-        self.button(row,'恢复预览',self.preview).pack(side='left')
-        self.restore_button=self.button(row,'恢复到新目录',self.restore);self.restore_button.pack(side='left',padx=6)
+        self.restore_actions=self.step(parent,'开始恢复','点击后自动检查账号、备份和恢复条件；迁入默认实例会在检查通过后确认替换范围。')
+        row=ttk.Frame(self.restore_actions);row.pack(fill='x')
+        self.restore_button=self.button(row,'检查并恢复到新目录',self.restore);self.restore_button.pack(side='left')
         self.restore_button.configure(state='disabled')
-        auxiliary=ttk.Frame(box);auxiliary.pack(fill='x',pady=(8,2))
-        ttk.Label(auxiliary,text='辅助操作：',foreground='#666666').pack(side='left')
+        auxiliary=ttk.Frame(self.restore_actions);auxiliary.pack(fill='x',pady=(7,0))
         self.copy_button=self.button(auxiliary,'复制路径',self.copy_target,locked=False)
-        self.button(auxiliary,'回退默认实例…',self.rollback_default).pack(side='right')
         self.copy_button.configure(style='Toolbutton',cursor='hand2');self.copy_button.pack(side='left')
-        ttk.Label(auxiliary,text='仅复制第④步的完整路径文字；新目录可填入 Cockpit，默认模式直接正常打开客户端。',foreground='#666666',wraplength=700).pack(side='left',padx=8)
-        self.note(box,'新目录模式完成后：Cockpit → 添加实例 → 使用已存在目录 → 填入恢复目录 → 选择同一个个人账号 → 关闭自动同步。')
+        self.note(auxiliary,'仅复制恢复目录文字；恢复后的启动方式会显示在操作结果中。')
+
+    def toggle_restore_settings(self):
+        if self.restore_settings_visible.get():self.restore_settings.pack(fill='x',before=self.restore_actions)
+        else:self.restore_settings.pack_forget()
+        if self.restore_mode.get()=='default':
+            self.account_box.pack_forget();self.target_box.pack_forget()
+        else:
+            self.account_box.pack(fill='x',before=self.restore_settings.winfo_children()[-1],pady=(0,7))
+            self.target_box.pack(fill='x',after=self.account_box,pady=(0,7))
+
+    def backup(self):
+        if self.busy:return
+        try:
+            homes=self.sources();out=ui.new_output(self.paths()['backups'],'backup')
+            protected=[*self.protected(),*homes];archives=self.paths()['archives']
+            ui.ensure_output_location(out,protected)
+        except (OSError,ValueError,core.DataError) as error:self.show_error(str(error));return
+        def work():
+            diag.event('backup.sources',homes=[str(h) for h in homes])
+            stats=[core.scan(home) for home in homes]
+            exported=core.export(homes,out)
+            archive=ui.pack_backup(out,archives,protected)
+            return {**exported,**archive,'source_statistics':stats}
+        def done(result):
+            self.use_bundle(result);self.pack_finished(result);self.scan_finished(result['source_statistics'])
+        self.task('备份并生成 ZIP',work,done)
 
     def latest_bundle(self):
         candidates=[]
@@ -226,6 +291,27 @@ class App:
             self._last_zip=None;self.refresh_hints()
             self.set_friendly('已记住工作目录：'+str(root)+'\n工具升级后继续使用。旧备份和实例保留在原位置，可在“恢复”页面手动选择。')
         except (OSError,core.DataError) as e:self.show_error(str(e))
+    def choose_timezone(self):
+        if self.busy:return
+        window=tk.Toplevel(self.root);window.title('显示时区');window.resizable(False,False);window.transient(self.root)
+        box=ttk.Frame(window,padding=16);box.pack(fill='both',expand=True)
+        ttk.Label(box,text='时间显示与新文件命名使用的时区（默认 UTC+08:00）').pack(anchor='w')
+        value=tk.StringVar(value=app_time.name())
+        choices=[f"UTC{'+' if n>=0 else '-'}{abs(n)//60:02}:{abs(n)%60:02}" for n in range(-720,841,15)]
+        combo=ttk.Combobox(box,textvariable=value,values=choices,width=22);combo.pack(anchor='w',pady=8)
+        ttk.Label(box,text='可直接输入，例如 UTC+05:30。原聊天时间和旧备份不改写。').pack(anchor='w')
+        def save():
+            try:
+                chosen=self.set_timezone(value.get())
+            except (OSError,ValueError,core.DataError) as error:
+                messagebox.showerror('无法保存时区',str(error),parent=window);return
+            window.destroy();self.set_friendly('已保存显示时区：'+chosen+'。之后的时间显示、日志和新目录名称按此时区生成；已有文件名称保持不变。')
+        ttk.Button(box,text='保存',command=save).pack(anchor='e',pady=(12,0));combo.focus_set()
+    def set_timezone(self,value):
+        if self.busy:raise core.DataError('请等待当前操作完成后再修改时区。')
+        chosen=ui.write_timezone(self.settings_path,value,self.protected())
+        diag.event('settings.timezone_changed',timezone=chosen)
+        return chosen
     def refresh_hints(self):
         self.backup_hint.set('新备份保存到：'+str(self.paths()['backups'])+'\n当前用于校验、打包和恢复的备份：'+(self.bundle.get() or '尚未选择'))
         self.zip_hint.set('ZIP 默认保存到：'+str(self.paths()['archives'])+'\n打包生成一个 .zip 和一个同名 .zip.sha256 文件，校验文件不是第二个压缩包。')
@@ -233,13 +319,15 @@ class App:
         folder=self.paths()['restored']
         try:count=sum(1 for p in folder.iterdir() if p.is_dir() and (p/'qingbai-restore-report.json').is_file()) if folder.is_dir() else 0
         except OSError:count='无法读取'
-        self.restore_hint.set('默认模式：先退出客户端和 Cockpit，回退副本保存在 .codex 旁；迁移后直接正常打开客户端。' if self.restore_mode.get()=='default' else f'此工作目录已有恢复副本：{count} 个。预览不创建目录；每次恢复生成独立副本，旧目录保留，不自动清理。')
+        self.restore_hint.set('默认模式：先退出客户端和 Cockpit，回退副本保存在 .codex 旁；迁移后直接正常打开客户端。' if self.restore_mode.get()=='default' else f'恢复到：{self.target.get()}\n已有恢复副本：{count} 个；新副本使用独立目录。目标账号视图：{self.account.get() or '请选择目标账号'}')
     def open_folder(self,path):
         path=Path(path)
         if not path.is_dir():
             messagebox.showinfo('文件夹尚未生成','首次执行相应操作后才会创建文件夹。\n'+str(path));return
         os.startfile(str(path))
     def open_archives(self):self.open_folder(Path(self._last_zip).parent if self._last_zip else self.paths()['archives'])
+    def open_logs(self):self.open_folder(self.diagnostic_log.parent)
+    def show_details(self):self.results.add(self.log.master);self.results.select(self.log.master)
     def show_manual(self):
         try:text=(BASE/'操作步骤.md').read_text('utf-8-sig')
         except OSError as e:self.show_error('找不到随包提供的操作手册：'+str(e));return
@@ -253,8 +341,13 @@ class App:
     def append(self,text):
         self.log.configure(state='normal');self.log.insert('end',text);self.log.see('end');self.log.configure(state='disabled')
     def show_error(self,message):
-        self.status.set('操作已停止。');self.set_friendly(message+'\n原始详情中可查看排查信息。')
+        diag.event('ui.stopped',message=message)
+        message=message+'\n详细日志：'+str(self.diagnostic_log)
+        self.status.set('操作已停止，详细日志已保存。');self.set_friendly(message)
         messagebox.showerror('操作已停止',message)
+    def callback_error(self,kind,value,tb):
+        diag.event('ui.callback_exception',error_type=kind.__name__,message=str(value),traceback=''.join(traceback.format_exception(kind,value,tb)))
+        self.show_error('界面操作未完成，请保留日志并核对最后一次操作结果。'+('后台任务仍在运行，请等待完成后再关闭。' if self.busy else ''))
 
     def refresh_sources(self):
         if self.busy:return
@@ -312,6 +405,11 @@ class App:
             if Path(item['path'])!=Path(self._accounts[0]['path']):self._accounts.append(item)
         labels=[x['name']+' | '+x['path'] for x in self._accounts]
         self.account_combo.configure(values=labels)
+        if self.restore_mode.get()=='new' and not core.account_view_status(current,self.bundle.get() or self.paths()['unpacked']).get('ready'):
+            ready=[Path(item['path'])/core.GLOBAL for item in self._accounts if core.account_view_status(Path(item['path'])/core.GLOBAL,self.bundle.get() or self.paths()['unpacked']).get('ready')]
+            if len(ready)==1:self.account.set(str(ready[0]));current=self.account.get()
+            elif len(ready)>1:
+                self.account.set('');current='';self.restore_settings_visible.set(True);self.toggle_restore_settings()
         index=next((i for i,item in enumerate(self._accounts) if Path(item['path'])/core.GLOBAL==Path(current)),None)
         if index is not None:self.account_combo.current(index)
         else:self.account_choice.set('手动选择的账号视图文件')
@@ -337,8 +435,10 @@ class App:
             self.invalidate_preview();self.task('回退默认实例',lambda:default_core.rollback(journal,preserve_changes=True))
     def copy_target(self):self.root.clipboard_clear();self.root.clipboard_append(self.target.get());self.status.set('已复制所选恢复目录的路径文字；未复制文件。')
     def choose_bundle(self):
+        if self.busy:return
         value=filedialog.askdirectory(title='选择包含 manifest.json 的备份目录')
-        if value:self.use_bundle({'bundle':value})
+        if value:
+            self.bundle.set('');self.task('校验备份',lambda:ui.checked_bundle(value),self.use_bundle)
     def bundle_changed(self):
         self.invalidate_preview();self.refresh_hints()
         if hasattr(self,'profile_choice'):self.refresh_profiles()
@@ -412,8 +512,9 @@ class App:
         return signature+tuple(stamps)+(self.restore_mode.get(),)
     def invalidate_preview(self):
         self._last_preview=None;self._default_marker=None
-        if hasattr(self,'restore_button'):self.restore_button.configure(state='disabled')
+        if hasattr(self,'restore_button'):self.sync_restore_button()
     def preview_finished(self,result,signature=None):
+        self._preview_result=result
         self._last_preview=signature if result.get('can_restore') else None
         self._default_marker=result.get('default_preview_marker')
         if result.get('default_blockers'):self.status.set('；'.join(result['default_blockers']))
@@ -422,12 +523,12 @@ class App:
         elif result.get('unresolved_assignment_conflicts'):self.status.set('项目归属仍有歧义，暂不能恢复，请查看操作结果。')
         elif result.get('running_clients'):self.status.set('请先完全退出客户端和 Cockpit，再重新预览默认实例迁移。')
         elif not result.get('can_restore'):self.status.set('暂不能恢复：'+result.get('account_state',{}).get('message','请查看操作结果。'))
-        else:self.status.set('预览通过。请核对操作结果，再执行所选恢复方式。')
+        else:self.status.set('检查通过，可以恢复。')
         self.sync_restore_button()
     def sync_restore_button(self):
         allowed=False
-        if not self.busy and self._last_preview is not None:
-            try:allowed=self.signature(self.options())==self._last_preview
+        if not self.busy:
+            try:self.options();allowed=True
             except (OSError,ValueError,core.DataError):pass
         self.restore_button.configure(state='normal' if allowed else 'disabled')
 
@@ -441,9 +542,11 @@ class App:
         self.progress.start(12);self.status.set(label+'，请稍候…')
         self.set_friendly(label+'正在进行。请等待完成，不要关闭工具。')
         self.append('\n—— '+label+' ——\n')
+        context={'mode':self.restore_mode.get(),'bundle':self.bundle.get(),'target':self.target.get(),'account_state_file':self.account.get(),'profile':self.profile.get(),'mapping_count':len(self._mapping_rows)}
         def work():
             try:
-                with contextlib.redirect_stdout(QueueWriter(self.events)):result=fn()
+                with diag.operation(label,**context),contextlib.redirect_stdout(QueueWriter(self.events)):
+                    result=fn();diag.event('operation.result',**diag.result_summary(result))
                 self.events.put(('done',(label,result,on_done)))
             except Exception as error:self.events.put(('error',(ui.friendly_error(error),traceback.format_exc())))
         threading.Thread(target=work,daemon=True).start()
@@ -453,7 +556,7 @@ class App:
         for widget,states in self._input_states:
             widget.state(['!disabled'])
             if states:widget.state(states)
-        self.sync_restore_button()
+        self.sync_restore_button();self.sync_repair_button()
     def drain(self):
         try:
             while True:
@@ -465,7 +568,7 @@ class App:
                     self.set_friendly(ui.friendly_result(label,result))
                     try:
                         if callback:callback(result)
-                    except Exception as e:self.append(traceback.format_exc());self.show_error('数据操作已完成，但界面结果更新失败：'+str(e)+'\n请查看原始详情，不要重复执行操作。')
+                    except Exception as e:diag.exception('ui.callback_failed',e);self.append(traceback.format_exc());self.show_error('数据操作已完成，但界面结果更新失败：'+str(e)+'\n请保留日志，不要重复执行操作。')
                 else:
                     message,detail=value;self.finish_busy();self.append(detail+'\n');self.show_error(message+'\n请查看操作结果与事务记录；保留备份及未完成副本，不要连续重复执行。')
         except queue.Empty:pass
@@ -476,6 +579,8 @@ class App:
         self.root.destroy()
     def on_destroy(self,event):
         if event.widget is self.root and self._after:
+            diag.event('session.closed')
+            diag.close()
             try:self.root.after_cancel(self._after)
             except tk.TclError:pass
             self._after=None
@@ -505,20 +610,31 @@ class App:
         except (OSError,ValueError,core.DataError) as e:self.show_error('无法核对输出位置：'+str(e));return
         self.task('打包并校验',lambda:ui.pack_backup(bundle,archives,protected,force),self.pack_finished)
     def pack_finished(self,result):self._last_zip=result['zip'];self.zip_hint.set('本次 ZIP：'+result['zip']+'\n校验文件：'+result['zip']+'.sha256')
-    def preview(self):
+    def preview(self,continue_restore=False):
         if self.busy:return
         try:args=self.options();signature=self.signature(args)
         except (OSError,ValueError,core.DataError) as e:self.show_error(str(e));return
         is_default=self.restore_mode.get()=='default'
-        self.invalidate_preview();self.task('恢复预览',lambda:default_core.preview(args[0],args[2],args[4]) if is_default else core.restore_preview(*args)[0],lambda r:self.preview_finished(r,signature))
+        def preflight():
+            diag.runtime_context(Path(args[3]).parent)
+            return default_core.preview(args[0],args[2],args[4]) if is_default else core.restore_preview(*args)[0]
+        def done(result):
+            self.preview_finished(result,signature)
+            if continue_restore and result.get('can_restore') and self.signature(self.options())==signature:self.restore()
+        self.invalidate_preview();self.task('检查恢复条件',preflight,done)
     def restore(self):
         if self.busy:return
         try:
             args=self.options()
-            if self.signature(args)!=self._last_preview:raise core.DataError('恢复设置尚未通过预览，请先点击“恢复预览”。')
+            if self.signature(args)!=self._last_preview:
+                self.preview(continue_restore=True);return
         except (OSError,ValueError,core.DataError) as e:self.show_error(str(e));return
         is_default=self.restore_mode.get()=='default';marker=self._default_marker
-        if is_default and not messagebox.askyesno('确认迁入默认实例','将以所选备份替换默认实例的记录，不自动合并。原默认目录完整保留为回退副本，当前登录、配置和技能保留。请确认默认实例登录的是目标个人账号，并已退出客户端及 Cockpit。继续吗？'):return
+        if is_default:
+            plan=self._preview_result
+            stats=plan.get('conversation_statistics',{})
+            message='恢复来源：'+plan.get('source_home',args[0])+'\n备份时间：'+app_time.format_timestamp(plan.get('backup_created_at','见操作结果'))+'\n目标：'+args[1]+f"\n备份主要聊天：{stats.get('main_chats','—')} 条；原默认目录有 {plan.get('target_only_threads',0)} 个备份未包含的会话。\n\n将以备份替换默认记录，不自动合并。原默认目录完整保留，登录、配置、技能和插件保留。确认默认实例为目标账号并已退出客户端与 Cockpit，继续吗？"
+            if not messagebox.askyesno('确认迁入默认实例',message):diag.event('restore.cancelled');return
         self.invalidate_preview()
         if is_default:self.task('迁入默认实例',lambda:default_core.apply(args[0],args[2],args[4],True,marker),lambda r:self.refresh_hints())
         else:self.task('恢复到新目录',lambda:core.restore(*args),lambda r:self.refresh_hints())
@@ -526,10 +642,11 @@ class App:
         if self.busy:return
         archive=filedialog.askopenfilename(title='选择数据备份 ZIP（不要选择工具便携包）',filetypes=[('ZIP 备份','*.zip')])
         if not archive:return
+        self.bundle.set('')
         try:
             out=ui.new_output(self.paths()['unpacked'],'backup');ui.ensure_output_location(out,self.protected())
         except (OSError,ValueError,core.DataError) as e:self.show_error(str(e));return
-        self.task('解包并校验',lambda:core.unpack(archive,out),self.use_bundle)
+        self.task('解包并校验',lambda:ui.open_backup(archive,out),self.use_bundle)
 
 
 if __name__=='__main__':
