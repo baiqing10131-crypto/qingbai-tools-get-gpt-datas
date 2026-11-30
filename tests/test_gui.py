@@ -23,6 +23,37 @@ class ProfileSelectionTests(unittest.TestCase):
         path=self.base/name;path.mkdir()
         c.save(path/'manifest.json',{'format':c.FORMAT,'status':'complete','profiles':[{'id':pid,'source_home':home} for pid,home in profiles]})
         return path
+    def test_cleanup_window_has_locations_and_guidance_without_delete_actions(self):
+        import default_restore as d
+        labels=[self.app.more_menu.entrycget(i,'label') for i in range(self.app.more_menu.index('end')+1)]
+        self.assertIn('备份与清理说明',labels)
+        fake=self.base/'fake-user'/'.codex';fake.mkdir(parents=True)
+        old=fake.with_name('.codex.qingbai-before-'+'a'*32);old.mkdir()
+        journal=fake.with_name('.codex.qingbai-transaction-'+'a'*32);journal.write_text('unmodified')
+        with patch.object(d,'default_home',return_value=c.Path(fake)),patch.object(self.app,'open_folder') as open_folder:
+            self.app.show_cleanup();self.root.update_idletasks()
+            self.assertTrue(self.app._cleanup_window.winfo_exists())
+            self.assertEqual(len(self.app._cleanup_table.get_children()),7)
+            self.assertIn('禁止清理',self.app._cleanup_advice.get())
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            buttons=[widget for widget in descendants(self.app._cleanup_window) if isinstance(widget,gui.ttk.Button)]
+            names=[str(button.cget('text')) for button in buttons]
+            self.assertEqual(set(names),{'打开所在文件夹','复制路径','关闭'})
+            next(button for button in buttons if button.cget('text')=='打开所在文件夹').invoke()
+            open_folder.assert_called_once_with(c.Path(fake).parent)
+            self.app._cleanup_window.destroy()
+        self.assertEqual(journal.read_text(),'unmodified');self.assertTrue(old.exists())
+    def test_cleanup_does_not_reuse_zip_from_another_backup(self):
+        a=self.bundle('backup-a',[('profile-001','C:/one')]);b=self.bundle('backup-b',[('profile-001','C:/two')])
+        self.app.use_bundle({'bundle':str(a),'backup_archive_path':str(self.base/'old.zip')})
+        self.app._last_zip=str(self.base/'old.zip')
+        self.app.use_bundle({'bundle':str(b)})
+        rows=self.app.cleanup_rows()
+        self.assertFalse(any(row['kind']=='本次备份 ZIP' for row in rows))
+
     def test_backup_paths_are_labeled_separately_and_preserved_when_mode_changes(self):
         bundle=self.bundle('unpacked-a',[('profile-001',r'C:\Users\original\.codex')])
         archive=self.base/'Desktop'/'chosen-backup.zip'

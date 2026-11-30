@@ -68,12 +68,13 @@ class App:
         more=ttk.Menubutton(header,text='更多操作');more.pack(side='right')
         self.button(header,'退出客户端和 Cockpit',self.exit_clients).pack(side='right',padx=8)
         self.more_menu=tk.Menu(more,tearoff=False);more.configure(menu=self.more_menu)
-        for text,fn in [('显示时区…',self.choose_timezone),('打开日志文件夹',self.open_logs),('查看详细结果',self.show_details),('详细操作手册',self.show_manual),('选择已解包的备份目录',self.choose_bundle),('仅检查恢复条件',self.preview),('重新校验备份',self.verify),('额外生成一份 ZIP',lambda:self.pack(force=True)),('回退默认实例…',self.rollback_default)]:self.more_menu.add_command(label=text,command=fn)
+        for text,fn in [('备份与清理说明',self.show_cleanup),('显示时区…',self.choose_timezone),('打开日志文件夹',self.open_logs),('查看详细结果',self.show_details),('详细操作手册',self.show_manual),('选择已解包的备份目录',self.choose_bundle),('仅检查恢复条件',self.preview),('重新校验备份',self.verify),('额外生成一份 ZIP',lambda:self.pack(force=True)),('回退默认实例…',self.rollback_default)]:self.more_menu.add_command(label=text,command=fn)
         ttk.Label(self.frame,text='本地备份与恢复；可选新目录演练或离线迁入默认实例，原默认数据保留回退副本。').pack(anchor='w',pady=(4,8))
         workbox=ttk.LabelFrame(self.frame,text='工作目录 · 升级工具后继续使用',padding=8);workbox.pack(fill='x')
         self.entry(workbox,self.workspace,readonly=True).pack(side='left',fill='x',expand=True)
         self.button(workbox,'更改…',self.choose_workspace).pack(side='left',padx=5)
         self.button(workbox,'打开文件夹',lambda:self.open_folder(self.workspace.get()),locked=False).pack(side='left')
+        self.button(workbox,'备份与清理说明',self.show_cleanup).pack(side='left',padx=(5,0))
         self.pages=ttk.Notebook(self.frame);self.pages.pack(fill='both',expand=True,pady=8)
         backup=self.page('备份');restore=self.page('恢复')
         self.build_backup(backup);self.build_restore(restore)
@@ -359,6 +360,48 @@ class App:
     def open_archives(self):self.open_folder(Path(self._last_zip).parent if self._last_zip else self.paths()['archives'])
     def open_logs(self):self.open_folder(self.diagnostic_log.parent)
     def show_details(self):self.results.add(self.log.master);self.results.select(self.log.master)
+    def cleanup_rows(self):
+        archive=self.backup_context().get('backup_archive_path') or ''
+        return ui.cleanup_inventory(self.workspace.get(),default_core.default_home(),archive,self.protected())
+    def show_cleanup(self):
+        if self.busy:return
+        try:items=self.cleanup_rows()
+        except (OSError,ValueError,core.DataError) as error:self.show_error('无法读取备份位置：'+str(error));return
+        window=tk.Toplevel(self.root);window.title('备份与清理说明');window.geometry('1080x650');window.minsize(850,500)
+        box=ttk.Frame(window,padding=14);box.pack(fill='both',expand=True)
+        ttk.Label(box,text='先确认聊天和项目正常，再清理；本页只列位置和说明，不自动删除。',font=('Microsoft YaHei UI',11,'bold')).pack(anchor='w')
+        ttk.Label(box,text='默认 .codex 不可删除。至少保留一份完整 ZIP 与校验文件；原默认回退副本和事务记录建议稳定使用后再成对处理。',wraplength=1000).pack(anchor='w',pady=7)
+        frame=ttk.Frame(box);frame.pack(fill='both',expand=True)
+        table=ttk.Treeview(frame,columns=('kind','path','state'),show='headings',selectmode='browse')
+        for key,title,width in [('kind','文件用途',185),('path','实际位置',640),('state','状态',140)]:
+            table.heading(key,text=title);table.column(key,width=width,minwidth=80,stretch=key=='path')
+        scroll=ttk.Scrollbar(frame,orient='vertical',command=table.yview);table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y');table.pack(fill='both',expand=True)
+        horizontal=ttk.Scrollbar(box,orient='horizontal',command=table.xview);table.configure(xscrollcommand=horizontal.set);horizontal.pack(fill='x')
+        advice=tk.StringVar(value='选中一行，查看保留与清理建议。')
+        ttk.Label(box,textvariable=advice,wraplength=1000,justify='left').pack(anchor='w',fill='x',pady=10)
+        by_id={}
+        for item in items:
+            iid=table.insert('','end',values=(item['kind'],item['path'],item['state']));by_id[iid]=item
+        def selected():
+            ids=table.selection();return by_id.get(ids[0]) if ids else None
+        def changed(_=None):
+            item=selected()
+            if item:advice.set(item['kind']+'：'+item['path']+'\n'+item['advice'])
+        def open_parent():
+            item=selected()
+            if item:self.open_folder(Path(item['path']).parent)
+        def copy_path():
+            item=selected()
+            if item:self.root.clipboard_clear();self.root.clipboard_append(item['path'])
+        table.bind('<<TreeviewSelect>>',changed)
+        actions=ttk.Frame(box);actions.pack(fill='x')
+        ttk.Button(actions,text='打开所在文件夹',command=open_parent).pack(side='left')
+        ttk.Button(actions,text='复制路径',command=copy_path).pack(side='left',padx=7)
+        ttk.Button(actions,text='关闭',command=window.destroy).pack(side='right')
+        self._cleanup_window=window;self._cleanup_table=table;self._cleanup_advice=advice
+        if by_id:
+            iid=next(iter(by_id));table.selection_set(iid);changed()
     def show_manual(self):
         try:text=(BASE/'操作步骤.md').read_text('utf-8-sig')
         except OSError as e:self.show_error('找不到随包提供的操作手册：'+str(e));return

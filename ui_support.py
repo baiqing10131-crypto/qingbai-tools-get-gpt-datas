@@ -180,6 +180,53 @@ def size_text(value):
         value/=1024
 
 
+def cleanup_inventory(workspace,home,archive='',protected=()):
+    """List known storage locations only; never read payloads, create or delete files."""
+    import re
+    home=Path(home).resolve();paths=workspace_paths(workspace);items=[]
+    protected=[home,*[Path(p).resolve() for p in protected]]
+    def add(kind,path,advice,guard=False):
+        path=Path(path)
+        if guard and any(core.within(path,p) or core.within(p,path) for p in protected):
+            advice='与本机实例数据目录重叠，请勿整体清理；先确认实例和具体文件。'
+        try:state='存在' if path.exists() else '未生成或已移走'
+        except OSError:state='无法读取，先保留'
+        items.append({'kind':kind,'path':str(path),'state':state,'advice':advice})
+    add('默认正式数据',home,'当前默认实例使用；禁止清理。')
+    for name,kind,advice in [
+        ('archives','ZIP 与校验文件','至少保留一份完整 ZIP 和同名 .sha256，最好另存一份到其他磁盘；可清理确认重复或不再需要的旧版本。'),
+        ('backups','导出备份目录','确认已有完整 ZIP、恢复显示正常后，可清理不再需要的导出副本；未打包的唯一备份须保留。'),
+        ('unpacked','ZIP 解包副本','确认恢复正常，且不再用于预览、恢复或作为实例使用后，可清理解包副本。'),
+        ('restored','新目录恢复副本','可能仍被 Cockpit 或其他启动方式当作实例使用；确认已停用且无独有聊天后才清理。')]:
+        add(kind,paths[name],advice,guard=True)
+    if archive:
+        add('本次备份 ZIP',Path(archive),'至少保留一份 ZIP 和同名 .sha256。这里仅显示本次使用的文件，不表示整个桌面文件夹可删除。',guard=True)
+    pattern=re.compile(re.escape(home.name)+r'\.qingbai-(before|after|stage|transaction)-([0-9a-f]{32})$')
+    try:entries=sorted(home.parent.iterdir())
+    except OSError:
+        items.append({'kind':'回退副本检查','path':str(home.parent),'state':'无法列出','advice':'无法确认旧目录和事务记录，请保留并手动核对。'})
+        return items
+    for path in entries:
+        match=pattern.fullmatch(path.name)
+        if not match:continue
+        kind,identifier=match.groups();transaction=home.with_name(home.name+'.qingbai-transaction-'+identifier)
+        before=home.with_name(home.name+'.qingbai-before-'+identifier)
+        if kind=='before':
+            advice='完整原默认目录，建议确认稳定使用后再考虑清理；失去它就不能用对应事务回退。配套事务：'+transaction.name
+            title='原默认目录回退副本'
+        elif kind=='transaction':
+            advice='用于对应旧目录的回退；保留旧目录时必须同时保留此记录。配套原目录：'+before.name
+            title='配套事务记录'
+        elif kind=='after':
+            advice='回退前保留的新目录，可能包含新增聊天；核对并备份独有记录后再考虑清理。'
+            title='回退后另存的新目录'
+        else:
+            advice='可能来自尚未完成或失败的迁移，需先确认事务状态；暂不建议清理。配套事务：'+transaction.name
+            title='迁移暂存副本'
+        add(title,path,advice)
+    return items
+
+
 def backup_location_lines(result):
     lines=[]
     if result.get('source_home'):lines.append('原始数据来源（备份时）：'+str(result['source_home']))
@@ -242,7 +289,8 @@ def friendly_result(label,result):
     if result.get('repair_payload_verified'):lines.append('聊天正文、附件、历史库及数据库非显示字段校验通过；登录、模型配置和其他本地设置保留。')
     if result.get('status') in ('default-restored','default-repaired'):
         if result.get('preserved_external_skill_links'):lines.append(f"已保留 {result['preserved_external_skill_links']} 个外部技能目录引用；没有复制或改动外部技能库。")
-        lines.extend(['默认实例修正完成。请从开始菜单直接打开官方客户端。' if result.get('status')=='default-repaired' else '默认实例迁移完成。请从开始菜单直接打开官方客户端，不要从 Cockpit 启动。','原默认目录回退副本：'+result['rollback_backup'],'事务记录（回退时选择）：'+result['transaction']])
+        lines.extend(['默认实例修正完成。请从开始菜单直接打开官方客户端。' if result.get('status')=='default-repaired' else '默认实例迁移完成。请从开始菜单直接打开官方客户端，不要从 Cockpit 启动。','原默认目录回退副本：'+result['rollback_backup'],'事务记录（回退时选择）：'+result['transaction'],
+                      '清理提示：原默认目录与事务记录配套保留。确认客户端显示正常并稳定使用后再考虑清理；至少保留一份备份 ZIP 和校验文件。详见“备份与清理说明”。'])
     if result.get('status')=='default-rolled-back':lines.extend(['已还原原默认实例。','迁移后的目录已另行保留：'+result['preserved_after_directory']])
     if 'can_restore' in result:
         lines.extend([('修正副本已通过校验。' if result.get('status')=='default-repaired' else '恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '检查通过，可以确认修正。' if result.get('mode')=='default-home-repair' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
@@ -272,7 +320,8 @@ def friendly_result(label,result):
     if result.get('status')=='ready-for-isolated-app-test':
         lines.extend(['副本恢复与数据校验完成。下一步在 Cockpit 添加实例：',
                       '① 初始化方式：使用已存在目录。','② 实例目录：'+result['target'],
-                      '③ 选择与账号视图一致的个人账号，关闭自动同步。','④ 从该实例打开 Codex，核对项目与聊天；保留原数据和备份。'])
+                      '③ 选择与账号视图一致的个人账号，关闭自动同步。','④ 从该实例打开 Codex，核对项目与聊天；保留原数据和备份。',
+                      '清理提示：此恢复目录可能仍被作为实例使用，停用并确认无独有记录前不要删除。位置与说明见“备份与清理说明”。'])
     return '\n'.join(lines)
 
 
