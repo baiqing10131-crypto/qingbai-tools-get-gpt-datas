@@ -23,6 +23,63 @@ class ProfileSelectionTests(unittest.TestCase):
         path=self.base/name;path.mkdir()
         c.save(path/'manifest.json',{'format':c.FORMAT,'status':'complete','profiles':[{'id':pid,'source_home':home} for pid,home in profiles]})
         return path
+    def test_backup_paths_are_labeled_separately_and_preserved_when_mode_changes(self):
+        bundle=self.bundle('unpacked-a',[('profile-001',r'C:\Users\original\.codex')])
+        archive=self.base/'Desktop'/'chosen-backup.zip'
+        self.app.use_bundle({'bundle':str(bundle),'backup_archive_path':str(archive),'backup_directory_kind':'unpacked'})
+        self.assertEqual(self.app.backup_archive.get(),str(archive))
+        self.assertEqual(self.app.backup_directory_label.get(),'解包目录（校验后）')
+        self.assertIn('原始数据来源（备份时）',self.app.profile_single.get())
+        import default_restore as d
+        with patch.object(d,'default_home',return_value=self.base/'default'):
+            self.app.restore_mode.set('default');self.app.mode_changed()
+            self.assertEqual(self.app.backup_archive.get(),str(archive))
+            self.assertEqual(self.app.restore_target_hint.get(),'恢复目标：'+str(self.base/'default'))
+            self.app.restore_mode.set('new');self.app.mode_changed()
+        self.assertEqual(self.app.backup_archive.get(),str(archive))
+    def test_selecting_another_directory_never_reuses_previous_zip(self):
+        a=self.bundle('a',[('profile-001','C:/original-a')]);b=self.bundle('b',[('profile-001','C:/original-b')])
+        archive=str(self.base/'a.zip')
+        self.app.use_bundle({'bundle':str(a),'backup_archive_path':archive,'backup_directory_kind':'unpacked'})
+        self.app.use_bundle({'bundle':str(b)})
+        self.assertEqual(self.app.backup_context()['backup_archive_path'],'')
+        self.assertNotIn(archive,self.app.backup_archive.get())
+        self.assertEqual(self.app.backup_directory_label.get(),'备份数据目录')
+        self.assertIn('original-b',self.app.profile_single.get())
+        self.app.bundle.set('')
+        self.assertEqual(self.app.backup_context()['backup_data_directory'],'')
+        self.assertEqual(self.app.backup_context()['backup_archive_path'],'')
+    def test_confirmation_and_friendly_results_include_all_four_paths(self):
+        bundle=self.bundle('unpacked',[('profile-001','C:/original-home')]);archive=str(self.base/'Desktop'/'selected.zip')
+        self.app.use_bundle({'bundle':str(bundle),'backup_archive_path':archive,'backup_directory_kind':'unpacked'})
+        args=self.app.options();plan={'source_home':'C:/original-home','backup_created_at':'2026-11-29T23:57:19+08:00','conversation_statistics':{'main_chats':494}}
+        message=self.app.restore_confirmation(plan,args)
+        for expected in ['原始数据来源（备份时）：C:/original-home','备份 ZIP：'+archive,'解包目录：'+str(bundle),'恢复目标：'+args[1]]:self.assertIn(expected,message)
+        self.assertNotIn('恢复来源：',message)
+        result={**plan,**self.app.backup_context(), 'target':args[1]}
+        text=ui.friendly_result('恢复预览',result)
+        for expected in ('原始数据来源（备份时）','备份 ZIP','解包目录','恢复目标'):self.assertIn(expected,text)
+    def test_zip_path_survives_real_unpack_and_preview_without_modifying_original_zip(self):
+        from test_tool import ArchiveTests
+        fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
+        try:
+            fixture.backup();archive=self.base/'Desktop'/'selected.zip';archive.parent.mkdir()
+            c.pack(fixture.bundle,archive);checksum=c.digest(archive)
+            output=self.base/'unpacked-20261130'
+            opened=ui.open_backup(archive,output)
+            self.assertEqual(opened['backup_archive_path'],str(archive.resolve()))
+            self.assertEqual(opened['backup_directory_kind'],'unpacked')
+            self.assertIn('解包目录：'+str(output),ui.friendly_result('解包并校验',opened))
+            self.app.use_bundle(opened);self.app.account.set(str(fixture.account))
+            self.app.preview();self.wait_task()
+            self.assertEqual(self.app._preview_result['backup_archive_path'],str(archive.resolve()))
+            self.assertEqual(self.app._preview_result['backup_data_directory'],str(output))
+            self.assertIn(str(archive),self.app.friendly.get('1.0','end'))
+            self.assertIn(str(output),self.app.friendly.get('1.0','end'))
+            self.assertEqual(c.digest(archive),checksum)
+            self.assertFalse(Path(self.app.target.get()).exists())
+        finally:fixture.tearDown()
+
     def test_timezone_menu_persists_without_losing_workspace(self):
         import app_time
         labels=[self.app.more_menu.entrycget(i,'label') for i in range(self.app.more_menu.index('end')+1)]

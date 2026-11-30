@@ -17,7 +17,7 @@ import uuid
 import zipfile
 import diagnostics as diag
 
-VERSION = '1.3.1'
+VERSION = '1.3.2'
 FORMAT = 'qingbai-codex-local-v1'
 STATE = 'state_5.sqlite'
 HISTORY = 'thread_history_1.sqlite'

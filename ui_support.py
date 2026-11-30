@@ -126,7 +126,7 @@ def open_backup(archive,output):
     import diagnostics as diag
     diag.event('archive.selected',archive=str(archive),output=str(output))
     result=core.unpack(archive,output)
-    return {**result,**checked_bundle(result['bundle'])}
+    return {**result,**checked_bundle(result['bundle']),'backup_archive_path':str(Path(archive).resolve()),'backup_data_directory':str(Path(result['bundle']).resolve()),'backup_directory_kind':'unpacked'}
 
 
 def pack_backup(bundle, archives, protected=(), force=False):
@@ -180,6 +180,18 @@ def size_text(value):
         value/=1024
 
 
+def backup_location_lines(result):
+    lines=[]
+    if result.get('source_home'):lines.append('原始数据来源（备份时）：'+str(result['source_home']))
+    if 'backup_archive_path' in result:
+        lines.append('备份 ZIP：'+(result['backup_archive_path'] or '未记录（当前直接使用备份数据目录）'))
+    if result.get('backup_data_directory'):
+        title='解包目录' if result.get('backup_directory_kind')=='unpacked' else '备份数据目录'
+        lines.append(title+'：'+result['backup_data_directory'])
+    if result.get('target'):lines.append('恢复目标：'+result['target'])
+    return lines
+
+
 def friendly_result(label,result):
     if isinstance(result,dict) and result.get('status') in ('clients-closed','clients-still-running'):
         closed=result['status']=='clients-closed'
@@ -204,11 +216,12 @@ def friendly_result(label,result):
         return '\n'.join(lines)
     if not isinstance(result,dict):return '\n'.join(lines)
     if 'profiles' in result:profiles(result['profiles'])
+    if 'backup_archive_path' in result:lines.extend(backup_location_lines(result))
     for key,label in (('backup_created_at','备份时间'),('completed_at','完成时间'),('verified_at','校验时间')):
         if result.get(key):lines.append(label+'：'+app_time.format_timestamp(result[key]))
     if 'files' in result:lines.append('文件数：'+str(result['files']))
     if 'bytes' in result:lines.append('数据大小：'+size_text(result['bytes']))
-    if 'bundle' in result:lines.append('备份目录：'+result['bundle'])
+    if 'bundle' in result and 'backup_archive_path' not in result:lines.append('备份数据目录：'+result['bundle'])
     if 'zip' in result:
         lines.extend(['已校验并使用已有压缩包，没有重复生成。' if result.get('reused') else '已生成一个 ZIP 和一个 .sha256 校验文件。',
                       'ZIP：'+result['zip'],'校验文件：'+result['zip']+'.sha256','修正前的备份已保留在上述位置。' if result.get('mode')=='default-home-repair' else '下一步：把 ZIP、校验文件和工具便携包带到目标电脑。'])
@@ -234,7 +247,7 @@ def friendly_result(label,result):
     if 'can_restore' in result:
         lines.extend([('修正副本已通过校验。' if result.get('status')=='default-repaired' else '恢复副本已通过校验。' if result.get('status')=='ready-for-isolated-app-test' else '检查通过，可以确认修正。' if result.get('mode')=='default-home-repair' else '可以恢复。') if result['can_restore'] else '暂不能恢复，请处理下列提示。',
                       f"项目：{result.get('projects',0)} 个；已确认项目归属的会话：{result.get('assigned_threads',0)} 条。",
-                      '来源目录：'+result.get('source_home',''),'恢复到：'+result.get('target','')])
+                      *([] if 'backup_archive_path' in result else backup_location_lines(result))])
         stats=result.get('conversation_statistics')
         if stats is not None:
             lines.extend([f"主要聊天：{stats['main_chats']} 条（未归档 {stats['main_active']} 条，已归档 {stats['main_archived']} 条）。",

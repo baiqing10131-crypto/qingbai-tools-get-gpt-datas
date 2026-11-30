@@ -34,7 +34,7 @@ class App:
         self.root=root;self.events=queue.Queue();self.buttons=[];self.inputs=[]
         self.busy=False;self._last_preview=None;self._after=None;self._repair_plan=None
         self._profile_ids=[];self._profiles_bundle=None;self._profiles=[]
-        self._sources={};self._accounts=[];self._mapping_rows=[];self._last_zip=None
+        self._sources={};self._accounts=[];self._mapping_rows=[];self._last_zip=None;self._backup_origins={}
         self.settings_path=Path(settings_path) if settings_path is not None else ui.settings_file()
         warning=''
         try:app_time.read_setting(self.settings_path)
@@ -54,6 +54,9 @@ class App:
         self.status=tk.StringVar(value='就绪。先选择工作目录，再进入备份或恢复。')
         self.zip_hint=tk.StringVar();self.backup_hint=tk.StringVar();self.profile_hint=tk.StringVar();self.restore_hint=tk.StringVar()
         self.profile_single=tk.StringVar(value='请先选择一份完整备份。')
+        self.backup_archive=tk.StringVar(value='未记录（当前直接使用备份数据目录）')
+        self.backup_directory_label=tk.StringVar(value='备份数据目录')
+        self.restore_target_hint=tk.StringVar()
         self.account_path=tk.StringVar();self.advanced=tk.BooleanVar(value=False)
         self.restore_settings_visible=tk.BooleanVar(value=False)
         app_icon.install(root,BASE)
@@ -82,6 +85,7 @@ class App:
         self.friendly=self.result_text('操作结果',9);self.log=self.result_text('原始详情',9)
         self.results.hide(1)
         self.bundle.trace_add('write',lambda *_:self.bundle_changed())
+        self.target.trace_add('write',lambda *_:self.refresh_hints())
         for v in (self.target,self.account,self.profile,self.mapping_enabled,self.old_path,self.new_path,self.restore_mode):v.trace_add('write',lambda *_:self.invalidate_preview())
         self.account.trace_add('write',lambda *_:self.refresh_hints())
         self.refresh_profiles();self.refresh_hints()
@@ -219,8 +223,12 @@ class App:
     def build_restore(self,parent):
         box=self.step(parent,'选择备份','选择 ZIP 后自动解包并校验；已解包的备份可从“更多操作”选择。')
         row=ttk.Frame(box);row.pack(fill='x')
-        self.entry(row,self.bundle,readonly=True).pack(side='left',fill='x',expand=True)
+        ttk.Label(row,text='备份 ZIP',width=16).pack(side='left')
+        self.entry(row,self.backup_archive,readonly=True).pack(side='left',fill='x',expand=True)
         self.button(row,'选择备份 ZIP',self.unpack).pack(side='left',padx=(6,0))
+        row=ttk.Frame(box);row.pack(fill='x',pady=(4,0))
+        ttk.Label(row,textvariable=self.backup_directory_label,width=16).pack(side='left')
+        self.entry(row,self.bundle,readonly=True).pack(side='left',fill='x',expand=True)
         self.profile_label=ttk.Label(box,textvariable=self.profile_single,wraplength=890);self.profile_label.pack(anchor='w',pady=(6,0))
         self.profile_choice=ttk.Combobox(box,textvariable=self.profile,state='readonly');self.inputs.append(self.profile_choice)
         self.profile_stats=ttk.Label(box,textvariable=self.profile_hint,wraplength=890);self.profile_stats.pack(anchor='w',pady=3)
@@ -228,6 +236,7 @@ class App:
         for title,value in [('恢复到新目录（保留当前实例）','new'),('迁入默认实例（退出客户端后操作，保留回退副本）','default')]:
             control=ttk.Radiobutton(box,text=title,value=value,variable=self.restore_mode,command=self.mode_changed)
             control.pack(anchor='w');self.inputs.append(control)
+        ttk.Label(box,textvariable=self.restore_target_hint,wraplength=890).pack(anchor='w',pady=(4,0))
         ttk.Label(box,textvariable=self.restore_hint,wraplength=890,foreground='#555555').pack(anchor='w',pady=4)
         toggle=ttk.Checkbutton(box,text='更多恢复设置（账号、目录、代码位置）',variable=self.restore_settings_visible,command=self.toggle_restore_settings)
         toggle.pack(anchor='w');self.inputs.append(toggle)
@@ -331,6 +340,10 @@ class App:
         diag.event('settings.timezone_changed',timezone=chosen)
         return chosen
     def refresh_hints(self):
+        origin=self.backup_context()
+        self.backup_archive.set(origin['backup_archive_path'] or '未记录（当前直接使用备份数据目录）')
+        self.backup_directory_label.set('解包目录（校验后）' if origin.get('backup_directory_kind')=='unpacked' else '备份数据目录')
+        self.restore_target_hint.set('恢复目标：'+self.target.get())
         self.backup_hint.set('新备份保存到：'+str(self.paths()['backups'])+'\n当前用于校验、打包和恢复的备份：'+(self.bundle.get() or '尚未选择'))
         self.zip_hint.set('ZIP 默认保存到：'+str(self.paths()['archives'])+'\n打包生成一个 .zip 和一个同名 .zip.sha256 文件，校验文件不是第二个压缩包。')
         self.account_path.set('账号视图文件：'+self.account.get())
@@ -473,7 +486,7 @@ class App:
         labels=[str(i+1)+' · '+Path(p.get('source_home','')).name+' | '+p.get('source_home','') for i,p in enumerate(self._profiles)]
         self.profile_choice.configure(values=labels);self.profile.set('')
         if len(labels)==1:
-            self.profile_choice.pack_forget();self.profile_single.set('本备份包含 1 个来源：'+self._profiles[0].get('source_home',''))
+            self.profile_choice.pack_forget();self.profile_single.set('原始数据来源（备份时）：'+self._profiles[0].get('source_home',''))
             self.profile_label.pack(anchor='w',before=self.profile_stats);self.profile_choice.current(0)
         elif labels:
             self.profile_label.pack_forget();self.profile_choice.pack(fill='x',before=self.profile_stats)
@@ -488,7 +501,22 @@ class App:
             s=self._profiles[i].get('scan',{})
             self.profile_hint.set(f"备份记录：项目 {s.get('projects','—')} 个，主要聊天 {s.get('main_chats','—')} 条（其中归档 {s.get('main_archived','—')} 条）。")
         else:self.profile_hint.set('请选择本次要恢复的来源；当前电脑新发现的实例不会自动加入这份旧备份。' if self._profiles else '')
-    def use_bundle(self,result):self.bundle.set(result['bundle'])
+    def backup_context(self,bundle=None):
+        value=self.bundle.get() if bundle is None else bundle
+        key=str(Path(value).resolve()) if value else ''
+        return {'backup_archive_path':'','backup_data_directory':key,**self._backup_origins.get(key,{})}
+    def use_bundle(self,result):
+        key=str(Path(result['bundle']).resolve())
+        # Bind provenance to this exact directory; never carry another ZIP forward.
+        origin={'backup_archive_path':result.get('backup_archive_path') or result.get('zip',''),
+                'backup_directory_kind':result.get('backup_directory_kind','directory')}
+        self._backup_origins[key]=origin
+        self.bundle.set(result['bundle'])
+    def restore_confirmation(self,plan,args):
+        locations={**plan,**self.backup_context(args[0]),'target':args[1]}
+        stats=plan.get('conversation_statistics',{})
+        return '\n'.join(ui.backup_location_lines(locations))+'\n备份时间：'+app_time.format_timestamp(plan.get('backup_created_at','未记录'))+f"\n备份主要聊天：{stats.get('main_chats','—')} 条；原默认目录有 {plan.get('target_only_threads',0)} 个备份未包含的会话。\n\n将以备份替换默认记录，不自动合并。原默认目录完整保留，登录、配置、技能和插件保留。确认默认实例为目标账号并已退出客户端与 Cockpit，继续吗？"
+
     def select_profile(self,profile_id):
         if profile_id not in self._profile_ids:raise core.DataError('未找到指定恢复来源：'+profile_id)
         self.profile_choice.current(self._profile_ids.index(profile_id));self.update_profile_hint();self.invalidate_preview()
@@ -632,10 +660,11 @@ class App:
         if self.busy:return
         try:args=self.options();signature=self.signature(args)
         except (OSError,ValueError,core.DataError) as e:self.show_error(str(e));return
-        is_default=self.restore_mode.get()=='default'
+        is_default=self.restore_mode.get()=='default';context=self.backup_context(args[0])
         def preflight():
             diag.runtime_context(Path(args[3]).parent)
-            return default_core.preview(args[0],args[2],args[4]) if is_default else core.restore_preview(*args)[0]
+            result=default_core.preview(args[0],args[2],args[4]) if is_default else core.restore_preview(*args)[0]
+            return {**result,**context}
         def done(result):
             self.preview_finished(result,signature)
             if continue_restore and result.get('can_restore') and self.signature(self.options())==signature:self.restore()
@@ -650,12 +679,12 @@ class App:
         is_default=self.restore_mode.get()=='default';marker=self._default_marker
         if is_default:
             plan=self._preview_result
-            stats=plan.get('conversation_statistics',{})
-            message='恢复来源：'+plan.get('source_home',args[0])+'\n备份时间：'+app_time.format_timestamp(plan.get('backup_created_at','见操作结果'))+'\n目标：'+args[1]+f"\n备份主要聊天：{stats.get('main_chats','—')} 条；原默认目录有 {plan.get('target_only_threads',0)} 个备份未包含的会话。\n\n将以备份替换默认记录，不自动合并。原默认目录完整保留，登录、配置、技能和插件保留。确认默认实例为目标账号并已退出客户端与 Cockpit，继续吗？"
+            message=self.restore_confirmation(plan,args)
             if not messagebox.askyesno('确认迁入默认实例',message):diag.event('restore.cancelled');return
         self.invalidate_preview()
-        if is_default:self.task('迁入默认实例',lambda:default_core.apply(args[0],args[2],args[4],True,marker),lambda r:self.refresh_hints())
-        else:self.task('恢复到新目录',lambda:core.restore(*args),lambda r:self.refresh_hints())
+        context=self.backup_context(args[0])
+        if is_default:self.task('迁入默认实例',lambda:{**default_core.apply(args[0],args[2],args[4],True,marker),**context},lambda r:self.refresh_hints())
+        else:self.task('恢复到新目录',lambda:{**core.restore(*args),**context},lambda r:self.refresh_hints())
     def unpack(self):
         if self.busy:return
         archive=filedialog.askopenfilename(title='选择数据备份 ZIP（不要选择工具便携包）',filetypes=[('ZIP 备份','*.zip')])
