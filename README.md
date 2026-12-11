@@ -16,7 +16,7 @@ Windows 本地 Codex 聊天与项目备份工具，提供备份校验、新目�
 
 源码仓库不包含运行环境或便携包。源码运行需 Windows x64 CPython 3.14（包含 Tcl/Tk），可执行 `py -3.14 portable_start.py`；便携包的构建方法见下文。
 
-便携版文件名为 `QingbaiCodexBackup-1.3.3-win-x64.zip`，不随源码提交。公开便携包如已发布，可从 [GitHub Releases](https://github.com/baiqing10131-crypto/qingbai-tools-get-gpt-datas/releases) 获取；没有附件时，请按下方说明从源码运行或自行构建。取得便携包后，将 ZIP **完整解压**到普通文件夹，再双击其中的 `启动工具.cmd`。已内置 Python 3.14.3、Tk 图形界面、SQLite 和 Zstandard，另一台 Windows 64 位电脑无需安装 Python、无需联网安装依赖。
+便携版文件名为 `QingbaiCodexBackup-1.3.4-win-x64.zip`，不随源码提交。公开便携包如已发布，可从 [GitHub Releases](https://github.com/baiqing10131-crypto/qingbai-tools-get-gpt-datas/releases) 获取；没有附件时，请按下方说明从源码运行或自行构建。取得便携包后，将 ZIP **完整解压**到普通文件夹，再双击其中的 `启动工具.cmd`。已内置 Python 3.14.3、Tk 图形界面、SQLite 和 Zstandard，另一台 Windows 64 位电脑无需安装 Python、无需联网安装依赖。
 
 本机项目根目录的 `启动工具.cmd` 也已改为优先使用 `runtime/` 内置环境。请保留整个 `runtime` 文件夹，不要只复制启动器。运行环境只在工具目录中，不修改系统 PATH、注册表或 Python 安装。
 
@@ -80,7 +80,7 @@ SHA-256 可检测传输损坏和意外改动；这不是对外来不可信备份
 安装 Windows x64 CPython 3.14，并保留安装器中的 Tcl/Tk 支持。工具仅使用 Python 标准库，无需 `pip install`。推荐先构建本项目的内置运行环境：
 
 ```powershell
-git clone git@github.com:baiqing10131-crypto/qingbai-tools-get-gpt-datas.git
+git clone https://github.com/baiqing10131-crypto/qingbai-tools-get-gpt-datas.git
 cd qingbai-tools-get-gpt-datas
 $pythonRoot = py -3.14 -c "import sys; print(sys.base_prefix)"
 py -3.14 -B build_portable.py --runtime-from $pythonRoot
@@ -94,14 +94,28 @@ py -3.14 -B build_portable.py --runtime-from $pythonRoot
 要构建便携 ZIP：
 
 ```powershell
-.\runtime\python.exe -B build_portable.py --package .\dist\QingbaiCodexBackup-1.3.3-win-x64
+.\runtime\python.exe -B build_portable.py --package .\dist\QingbaiCodexBackup-1.3.4-win-x64
 ```
 
 输出包含便携目录、同名 ZIP 和 `.zip.sha256`。构建前确认项目源码未被修改；分发时完整保留 `LICENSE`、第三方声明及运行库各自许可。不要发布自己的数据备份 ZIP。
 
+## 让 AI 直接使用
+
+仓库提供可被 Codex 发现的 Skill：[qingbai-codex-backup](.agents/skills/qingbai-codex-backup/SKILL.md)。在本仓库打开 AI 编码工具后，可直接说：
+
+> 使用 $qingbai-codex-backup 帮我备份当前默认实例，校验并生成 ZIP。
+
+> 使用 $qingbai-codex-backup 预览这个 ZIP 迁入默认实例的结果，先不要替换。
+
+其他 AI 可直接读取该 `SKILL.md` 和其引用的命令说明。Skill 通过现有 Python CLI 执行，不依赖点击 GUI，不上传聊天。实际迁入默认实例、应用修正、回退及强杀均须按说明取得用户授权，不能把 Skill 调用当作覆盖数据的许可。
+
+需要在其他项目使用时，可让 Codex 的 skill-installer 从此仓库安装路径 `.agents/skills/qingbai-codex-backup`。独立安装 Skill 只获得调用指引，不包含整个应用或运行库：仍需保留工具源码/便携目录，并告诉 AI 工具根目录，或设置 `QINGBAI_CODEX_BACKUP_HOME` 指向该目录。无需把私人数据放到仓库。
+
+单目录修正也提供 CLI：`local_repair.py prepare --output <新备份目录> --archives <ZIP目录> --plan <新计划.json>` 先备份检查；用户确认后再执行 `local_repair.py apply <计划.json> --confirm-repair`。计划文件不是备份本身，必须保留实际备份及 ZIP。旧的 1.3.3 便携包不含此 CLI，需更新源码或使用其原有 GUI。
+
 ## 兼容与问题反馈
 
-当前工具版本为 1.3.3，针对开发时所见的本地数据结构实现；客户端升级后的兼容性需重新验证，不能仅凭“文件校验通过”认定客户端中所有功能正常。首次使用先在新目录恢复测试，保留原数据与独立备份。
+当前工具版本为 1.3.4，针对开发时所见的本地数据结构实现；客户端升级后的兼容性需重新验证，不能仅凭“文件校验通过”认定客户端中所有功能正常。首次使用先在新目录恢复测试，保留原数据与独立备份。
 
 反馈问题时请提供工具版本、客户端版本、出错步骤和经过脱敏的错误摘要。不要把聊天备份、数据库、`auth.json`、API Key、账号视图全文或含私人路径的原始日志上传到公开 Issue。需要协助时可先描述症状，再判断最小排障信息。
 
@@ -237,3 +251,10 @@ ZIP 解包后保留本次实际选择的 ZIP 路径，切换恢复方式不会�
 工作目录旁及“更多操作”均可打开“备份与清理说明”，列出默认正式数据、工作目录四类副本、本次 ZIP、原默认回退副本和同编号事务记录。提醒至少保留一份 ZIP 与校验文件，正式默认目录禁止清理，测试实例需确认停用且无独有记录后再清理；回退后的新目录可能含新增工作，未完成迁移目录暂不建议清理。
 
 说明页只读列出已知位置，不递归读取聊天、不解析事务正文、不创建或删除文件。存在实例目录重叠时提示不可整体清理，仅提供打开所在文件夹、复制路径和关闭按钮。迁入、修正及新目录恢复完成后均显示清理提醒。旧版本留下的标准命名回退副本也会列出；不自动判断可以删除，不把所在的整个桌面文件夹标为可删除。
+
+
+### 1.3.4 AI Skill 与单目录修正 CLI
+
+新增 `.agents/skills/qingbai-codex-backup`，包含自包含的操作入口、按需读取的命令参考和 Codex 界面元数据。AI 可使用现有 CLI 完成盘点、备份、校验、ZIP、恢复预览与新目录恢复；默认实例迁入、修正应用及回退保持明确确认，不扩展为跨目录合并或云端恢复。可单独安装 Skill，但需明确工具根目录及 Python 环境。
+
+`local_repair.py prepare` 生成新备份、ZIP 和独立计划 JSON，不替换默认数据；`apply` 读取原计划，仅带显式确认参数才继续。计划文件不能位于正式实例内、备份/ZIP目录内，也不能覆盖已有文件。新增 CLI 隔离测试覆盖纯 JSON 输出、确认前不读取计划、拒绝覆盖计划、实际应用后保留旧目录与完整回退。便携构建同时包含 Skill 与 MIT 许可证。

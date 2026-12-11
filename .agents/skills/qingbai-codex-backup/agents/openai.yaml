@@ -1,0 +1,4 @@
+interface:
+  display_name: "清柏 Codex 备份与恢复"
+  short_description: "备份校验 Codex 本地聊天与项目，安全恢复、修正账号视图并保留回退副本"
+  default_prompt: "使用 $qingbai-codex-backup 先检查本机 Codex 记录，按我的目标完成备份、恢复预览或账号视图修正，并在实际替换默认实例前确认。"

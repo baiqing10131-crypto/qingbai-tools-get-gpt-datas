@@ -126,3 +126,42 @@ def apply(prepared,confirm=False):
     result=d.apply(prepared['bundle'],prepared['profile'],confirm_replace=True,
         expected_preview=prepared['default_preview_marker'],repair=True,expected_original=prepared['repair_original_fingerprint'])
     return {**result,'bundle':prepared['bundle'],'zip':prepared.get('zip'),'reused':prepared.get('reused',False)}
+
+
+def main(argv=None):
+    import argparse
+    import sys
+    import ui_support as ui
+    parser=argparse.ArgumentParser(description='Back up and preview single-default repair before explicit confirmation')
+    sub=parser.add_subparsers(dest='command',required=True)
+    command=sub.add_parser('prepare',help='Export, pack and validate; does not replace default data')
+    command.add_argument('--output',required=True);command.add_argument('--archives',required=True)
+    command.add_argument('--plan',required=True,help='New plan JSON file outside live Codex homes')
+    command=sub.add_parser('apply',help='Apply an unchanged prepared repair with retained rollback copy')
+    command.add_argument('plan');command.add_argument('--confirm-repair',action='store_true')
+    args=parser.parse_args(argv)
+    diag.configure(version=c.VERSION,settings=ui.settings_file())
+    try:
+        with diag.operation('repair.'+args.command),contextlib.redirect_stdout(sys.stderr):
+            if args.command=='prepare':
+                plan_path=ui.ensure_output_location(args.plan,[d.default_home(),*c.discover()])
+                d.no_link(plan_path)
+                if plan_path.exists():raise c.DataError('修正预览文件已存在，请使用新的文件名。')
+                if not plan_path.suffix.lower()=='.json':raise c.DataError('修正预览文件应使用 .json 扩展名。')
+                for folder in (args.output,args.archives):
+                    if c.within(plan_path,folder) or c.within(folder,plan_path):
+                        raise c.DataError('修正预览文件需独立于备份和 ZIP 目录。')
+                result=prepare(args.output,args.archives)
+                plan_path.parent.mkdir(parents=True,exist_ok=True)
+                with plan_path.open('x',encoding='utf-8') as stream:
+                    json.dump(result,stream,ensure_ascii=False,indent=2)
+                result={**result,'repair_plan_file':str(plan_path)}
+            else:
+                if not args.confirm_repair:raise c.DataError('实际修正需用户明确确认，再加 --confirm-repair。')
+                result=apply(c.load(args.plan),confirm=True)
+        print(json.dumps(result,ensure_ascii=False,indent=2));return 0
+    except (c.DataError,OSError,ValueError) as error:
+        diag.exception('repair.cli_failed',error);print('STOP: '+str(error),file=sys.stderr);return 1
+
+
+if __name__=='__main__':raise SystemExit(main())

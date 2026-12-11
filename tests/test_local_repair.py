@@ -150,3 +150,37 @@ class LocalRepairTests(unittest.TestCase):
         c.save(Path(plan['bundle'])/'manifest.json',manifest)
         with self.assertRaises(c.DataError):d.preview(plan['bundle'],repair=True)
         self.assertEqual(d.tree(self.home),self.before)
+
+    def test_repair_cli_prepare_writes_new_plan_and_emits_valid_json_without_replacing_default(self):
+        output=self.base/'cli-backup';archives=self.base/'cli-archives';plan=self.base/'cli-plan.json'
+        stdout=io.StringIO();stderr=io.StringIO()
+        with patch.object(r.diag,'configure'),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
+            code=r.main(['prepare','--output',str(output),'--archives',str(archives),'--plan',str(plan)])
+        self.assertEqual(code,0)
+        result=json.loads(stdout.getvalue());self.assertEqual(result['repair_plan_file'],str(plan))
+        self.assertEqual(c.load(plan)['mode'],'default-home-repair')
+        self.assertTrue(Path(result['zip']).is_file());self.assertEqual(d.tree(self.home),self.before)
+    def test_repair_cli_apply_requires_confirmation_before_reading_plan(self):
+        with patch.object(r.diag,'configure'),patch.object(c,'load') as load,contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(r.main(['apply',str(self.base/'missing.json')]),1);load.assert_not_called()
+        self.assertEqual(d.tree(self.home),self.before)
+    def test_repair_cli_prepare_rejects_existing_or_live_plan_before_export(self):
+        existing=self.base/'existing.json';existing.write_text('keep me')
+        with patch.object(r.diag,'configure'),patch.object(r,'prepare') as prepare,contextlib.redirect_stderr(io.StringIO()):
+            for file in (existing,self.home/'plan.json'):
+                self.assertEqual(r.main(['prepare','--output',str(self.base/'new-export'),'--archives',str(self.base/'archives'),'--plan',str(file)]),1)
+            prepare.assert_not_called()
+        self.assertEqual(existing.read_text(),'keep me');self.assertFalse((self.home/'plan.json').exists())
+    def test_repair_cli_confirmed_apply_uses_saved_plan_and_retains_original(self):
+        plan=self.prepare();file=self.base/'prepared.json';c.save(file,plan)
+        stdout=io.StringIO()
+        with patch.object(r.diag,'configure'),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(r.main(['apply',str(file),'--confirm-repair']),0)
+        result=json.loads(stdout.getvalue());self.assertEqual(result['status'],'default-repaired')
+        self.assertEqual(d.tree(Path(result['rollback_backup']),self.home),self.before)
+        d.rollback(result['transaction']);self.assertEqual(d.tree(self.home),self.before)
+    def test_repair_cli_rejects_plan_nested_in_backup_or_archive(self):
+        with patch.object(r.diag,'configure'),patch.object(r,'prepare') as prepare,contextlib.redirect_stderr(io.StringIO()):
+            for parent in ('backup','archives'):
+                self.assertEqual(r.main(['prepare','--output',str(self.base/'backup'),'--archives',str(self.base/'archives'),'--plan',str(self.base/parent/'plan.json')]),1)
+            prepare.assert_not_called()

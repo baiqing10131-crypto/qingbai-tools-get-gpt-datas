@@ -63,7 +63,7 @@ def make_package(output):
     if not output.resolve().is_relative_to(BASE):raise RuntimeError('Package output must be within this project')
     stage=output.with_name(output.name+'.partial-'+uuid.uuid4().hex[:8]);stage.mkdir(parents=True)
     for name in APP_FILES:shutil.copyfile(BASE/name,stage/name)
-    for directory in ('runtime','tests','third_party_licenses'):
+    for directory in ('runtime','tests','third_party_licenses','.agents'):
         shutil.copytree(BASE/directory,stage/directory,ignore=lambda d,n:[x for x in n if x=='__pycache__'])
     files=[]
     for path in sorted(stage.rglob('*')):
