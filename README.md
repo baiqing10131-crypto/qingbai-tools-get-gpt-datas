@@ -1,4 +1,12 @@
-# 清柏 · Codex 本地记录备份与恢复演练
+# 清柏 · Codex 本地记录备份与恢复
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Windows 本地 Codex 聊天与项目备份工具，提供备份校验、新目录恢复、默认实例迁入、单目录显示修正及完整旧目录回退。个人项目，与 OpenAI 官方无隶属关系。
+
+- 源码仓库：[GitHub](https://github.com/baiqing10131-crypto/qingbai-tools-get-gpt-datas)
+- 操作手册：[操作步骤.md](操作步骤.md)
+- 许可证：[MIT](LICENSE)；第三方声明：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 这是一个先备份、再在副本上恢复的本地工具。新目录模式拒绝覆盖任何已有恢复目录；默认实例迁移是单独的离线入口，先校验暂存副本，完整保留旧目录，并支持保留新目录后回退。
 
@@ -6,7 +14,7 @@
 
 源码仓库不包含运行环境或便携包。源码运行需 Windows x64 CPython 3.14（包含 Tcl/Tk），可执行 `py -3.14 portable_start.py`；便携包的构建方法见下文。
 
-下载/复制 `dist/QingbaiCodexBackup-1.3.3-win-x64.zip`，将 ZIP **完整解压**到普通文件夹，再双击其中的 `启动工具.cmd`。已内置 Python 3.14.3、Tk 图形界面、SQLite 和 Zstandard，另一台 Windows 64 位电脑无需安装 Python、无需联网安装依赖。
+便携版文件名为 `QingbaiCodexBackup-1.3.3-win-x64.zip`，不随源码提交。公开便携包如已发布，可从 [GitHub Releases](https://github.com/baiqing10131-crypto/qingbai-tools-get-gpt-datas/releases) 获取；没有附件时，请按下方说明从源码运行或自行构建。取得便携包后，将 ZIP **完整解压**到普通文件夹，再双击其中的 `启动工具.cmd`。已内置 Python 3.14.3、Tk 图形界面、SQLite 和 Zstandard，另一台 Windows 64 位电脑无需安装 Python、无需联网安装依赖。
 
 本机项目根目录的 `启动工具.cmd` 也已改为优先使用 `runtime/` 内置环境。请保留整个 `runtime` 文件夹，不要只复制启动器。运行环境只在工具目录中，不修改系统 PATH、注册表或 Python 安装。
 
@@ -64,6 +72,40 @@ SHA-256 可检测传输损坏和意外改动；这不是对外来不可信备份
 ## 参考实现
 
 独立实现；便携版附带标准 Python 运行环境，不安装第三方包；比较参考了用户下载的 codex-transfer、codexchatmigration、Codex-Session-Manager，以及 Cockpit 的账号项目视图处理思路。详见 `THIRD_PARTY_NOTICES.md`。没有修改这些项目，也没有修复或替换 Cockpit。
+
+## 从源码运行
+
+安装 Windows x64 CPython 3.14，并保留安装器中的 Tcl/Tk 支持。工具仅使用 Python 标准库，无需 `pip install`。推荐先构建本项目的内置运行环境：
+
+```powershell
+git clone git@github.com:baiqing10131-crypto/qingbai-tools-get-gpt-datas.git
+cd qingbai-tools-get-gpt-datas
+$pythonRoot = py -3.14 -c "import sys; print(sys.base_prefix)"
+py -3.14 -B build_portable.py --runtime-from $pythonRoot
+.\runtime\python.exe -B portable_start.py --self-test
+.\runtime\python.exe -B -m unittest discover -s tests -q
+.\runtime\python.exe -B portable_start.py
+```
+
+不构建内置环境时，可直接用 `py -3.14 portable_start.py` 打开界面。内置环境构建及打包只向项目内的新目录写文件，已有 `runtime` 或包目录会拒绝覆盖。
+
+要构建便携 ZIP：
+
+```powershell
+.\runtime\python.exe -B build_portable.py --package .\dist\QingbaiCodexBackup-1.3.3-win-x64
+```
+
+输出包含便携目录、同名 ZIP 和 `.zip.sha256`。构建前确认项目源码未被修改；分发时完整保留 `LICENSE`、第三方声明及运行库各自许可。不要发布自己的数据备份 ZIP。
+
+## 兼容与问题反馈
+
+当前工具版本为 1.3.3，针对开发时所见的本地数据结构实现；客户端升级后的兼容性需重新验证，不能仅凭“文件校验通过”认定客户端中所有功能正常。首次使用先在新目录恢复测试，保留原数据与独立备份。
+
+反馈问题时请提供工具版本、客户端版本、出错步骤和经过脱敏的错误摘要。不要把聊天备份、数据库、`auth.json`、API Key、账号视图全文或含私人路径的原始日志上传到公开 Issue。需要协助时可先描述症状，再判断最小排障信息。
+
+## 许可
+
+本项目以 MIT 许可证开源，允许按许可证条款使用、修改和分发；分发时保留版权及许可声明。第三方参考项目及便携运行库分别沿用其自身许可证，见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
 ## 便携版构建与验证
 
