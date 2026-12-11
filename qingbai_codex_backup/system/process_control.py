@@ -5,8 +5,7 @@ import os
 from pathlib import PureWindowsPath
 import time
 from types import SimpleNamespace
-import diagnostics as diag
-
+from qingbai_codex_backup.system import diagnostics as diag
 AUXILIARY=frozenset({'codex-chrome-native-host','codex-windows-sandbox-service'})
 CLIENTS=frozenset({'chatgpt','codex','cockpit','cockpit-tools','codex-code-mode-host','codex-computer-use-swift'})
 QUERY=0x1000;SYNCHRONIZE=0x100000;TERMINATE=1

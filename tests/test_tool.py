@@ -13,8 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import codex_data as c
-
+from qingbai_codex_backup.core import archive as c
 @contextlib.contextmanager
 def write_db(path):
     with contextlib.closing(sqlite3.connect(path)) as db:
@@ -231,7 +230,7 @@ class ArchiveTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows long paths')
     def test_long_path_prefix_keeps_metadata_and_uri_readable(self):
-        from fs_paths import Path as FsPath, filesystem_path, display_path
+        from qingbai_codex_backup.system.fs_paths import Path as FsPath, filesystem_path, display_path
         plain = str(self.base/'中文路径 with spaces')
         self.assertTrue(os.fspath(FsPath(plain)).startswith(chr(92)*2+'?'+chr(92)))
         self.assertFalse(str(FsPath(plain).resolve()).startswith(chr(92)*2+'?'+chr(92)))

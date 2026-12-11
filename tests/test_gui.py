@@ -1,13 +1,11 @@
 import unittest,tempfile,time,json,threading
 from pathlib import Path
 from unittest.mock import patch
-import portable_start
+from qingbai_codex_backup import launcher as portable_start
 import tkinter as tk
-import codex_data as c
-import gui
-import ui_support as ui
-
-
+from qingbai_codex_backup.core import archive as c
+from qingbai_codex_backup.ui import app as gui
+from qingbai_codex_backup.ui import support as ui
 class ProfileSelectionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-profile-ui-');self.base=Path(self.tmp.name)
@@ -24,7 +22,7 @@ class ProfileSelectionTests(unittest.TestCase):
         c.save(path/'manifest.json',{'format':c.FORMAT,'status':'complete','profiles':[{'id':pid,'source_home':home} for pid,home in profiles]})
         return path
     def test_cleanup_window_has_locations_and_guidance_without_delete_actions(self):
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         labels=[self.app.more_menu.entrycget(i,'label') for i in range(self.app.more_menu.index('end')+1)]
         self.assertIn('备份与清理说明',labels)
         fake=self.base/'fake-user'/'.codex';fake.mkdir(parents=True)
@@ -61,7 +59,7 @@ class ProfileSelectionTests(unittest.TestCase):
         self.assertEqual(self.app.backup_archive.get(),str(archive))
         self.assertEqual(self.app.backup_directory_label.get(),'解包目录（校验后）')
         self.assertIn('原始数据来源（备份时）',self.app.profile_single.get())
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         with patch.object(d,'default_home',return_value=self.base/'default'):
             self.app.restore_mode.set('default');self.app.mode_changed()
             self.assertEqual(self.app.backup_archive.get(),str(archive))
@@ -112,7 +110,7 @@ class ProfileSelectionTests(unittest.TestCase):
         finally:fixture.tearDown()
 
     def test_timezone_menu_persists_without_losing_workspace(self):
-        import app_time
+        from qingbai_codex_backup.system import app_time
         labels=[self.app.more_menu.entrycget(i,'label') for i in range(self.app.more_menu.index('end')+1)]
         self.assertIn('显示时区…',labels)
         try:
@@ -183,7 +181,7 @@ class ProfileSelectionTests(unittest.TestCase):
         self.app.refresh_hints();self.assertIn('1 个',self.app.restore_hint.get())
         self.assertFalse(Path(self.app.target.get()).exists())
     def test_default_mode_uses_fixed_home_and_changes_confirmation_flow(self):
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         with patch.object(d,'default_home',return_value=self.base/'default'):
             original=self.app.target.get();self.app.restore_mode.set('default');self.app.mode_changed()
             self.assertEqual(Path(self.app.target.get()),self.base/'default')
@@ -192,7 +190,7 @@ class ProfileSelectionTests(unittest.TestCase):
             self.assertEqual(str(self.app.target_editor.cget('state')),'readonly')
             self.app.restore_mode.set('new');self.app.mode_changed();self.assertEqual(self.app.target.get(),original)
     def test_default_restore_declined_confirmation_never_starts_worker(self):
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         p=self.bundle('one',[('profile-001','C:/source')]);self.app.use_bundle({'bundle':str(p)})
         with patch.object(d,'default_home',return_value=self.base/'default'):
             self.app.restore_mode.set('default');self.app.mode_changed()
@@ -271,7 +269,7 @@ class ProfileSelectionTests(unittest.TestCase):
         self.assertIsNone(self.app._last_preview)
 
     def test_default_fixed_settings_are_hidden_and_new_mode_recovers_them(self):
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         self.app.restore_settings_visible.set(True);self.app.toggle_restore_settings()
         with patch.object(d,'default_home',return_value=self.base/'default'):
             self.app.restore_mode.set('default');self.app.mode_changed()
@@ -322,7 +320,7 @@ class ProfileSelectionTests(unittest.TestCase):
             self.app.apply_repair();confirm.assert_not_called();error.assert_called_once()
     def test_gui_repair_exports_current_default_and_requires_final_confirmation(self):
         from test_tool import ArchiveTests
-        import default_restore as d
+        from qingbai_codex_backup.core import default_restore as d
         fixture=ArchiveTests('test_roundtrip_preserves_history_and_merges_account_projects');fixture.setUp()
         try:
             with patch.object(d,'default_home',return_value=c.Path(fixture.home)),patch.object(d,'running_clients',return_value=[]),patch.object(d,'persistent_path_blockers',return_value=[]):

@@ -1,8 +1,6 @@
 import unittest
 from copy import deepcopy
-import sidebar_state as s
-
-
+from qingbai_codex_backup.core import sidebar_state as s
 def group(gid='one',server='native-one',name='资料',items=()):
     value={'id':gid,'name':name,'itemKeys':list(items)}
     if server:value['hostSectionIds']={'local':server}

@@ -1,8 +1,8 @@
 import contextlib,json,shutil,unittest,os
 from pathlib import Path
 from unittest.mock import patch
-import codex_data as c
-import default_restore as d
+from qingbai_codex_backup.core import archive as c
+from qingbai_codex_backup.core import default_restore as d
 import test_tool as fixture_module
 
 

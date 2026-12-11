@@ -3,10 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-import ui_support as ui
-import codex_data as c
-
-
+from qingbai_codex_backup.ui import support as ui
+from qingbai_codex_backup.core import archive as c
 class CleanupInfoTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(prefix='qingbai-cleanup-tests-');self.base=Path(self.tmp.name)

@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
-import codex_data as c
-import default_restore as d
-import local_repair as r
+from qingbai_codex_backup.core import archive as c
+from qingbai_codex_backup.core import default_restore as d
+from qingbai_codex_backup.core import local_repair as r
 import test_tool as fixture_module
 
 

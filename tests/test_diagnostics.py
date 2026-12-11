@@ -2,9 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-import diagnostics as d
-
-
+from qingbai_codex_backup.system import diagnostics as d
 class DiagnosticsTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='qingbai-log-tests-')

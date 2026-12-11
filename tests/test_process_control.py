@@ -12,8 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
-import process_control as p
-
+from qingbai_codex_backup.system import process_control as p
 CURRENT={'pid':os.getpid(),'name':'python','path':r'C:\test\python.exe','created':1,'session':2,'owner':'S-1-test'}
 RECORD={**CURRENT,'pid':424242,'name':'chatgpt','path':r'C:\test\ChatGPT.exe','created':100}
 

@@ -1,11 +1,9 @@
 """Snapshot and copy retained local settings without following directory links."""
 import os
 import stat
-from fs_paths import Path, display_path
-import codex_data as c
-import diagnostics as diag
-
-
+from qingbai_codex_backup.system.fs_paths import Path, display_path
+from qingbai_codex_backup.core import archive as c
+from qingbai_codex_backup.system import diagnostics as diag
 def linked(path):
     try:
         value=Path(path).lstat()

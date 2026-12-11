@@ -6,13 +6,11 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-import app_time as t
-import codex_data as c
-import diagnostics as diag
-import default_restore as d
-import ui_support as ui
-
-
+from qingbai_codex_backup.system import app_time as t
+from qingbai_codex_backup.core import archive as c
+from qingbai_codex_backup.system import diagnostics as diag
+from qingbai_codex_backup.core import default_restore as d
+from qingbai_codex_backup.ui import support as ui
 class TimeTests(unittest.TestCase):
     def setUp(self):
         self.old=t.name();t.configure()

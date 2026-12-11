@@ -39,8 +39,8 @@ def install(root,base):
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Qingbai.CodexBackup')
     images=[tk.PhotoImage(master=root,data=base64.b64encode(png(s)).decode('ascii'),format='png') for s in (16,32,64)]
     root.iconphoto(True,*images);root._qingbai_icon_images=images
-    icon=Path(base)/'app.ico'
+    icon=Path(base)/'assets/app.ico'
     if os.name=='nt' and icon.is_file():root.iconbitmap(default=str(icon))
 
 
-if __name__=='__main__':write_ico(Path(__file__).with_name('app.ico'))
+if __name__=='__main__':write_ico(Path(__file__).resolve().parents[2]/'assets/app.ico')

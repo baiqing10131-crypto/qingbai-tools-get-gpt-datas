@@ -1,7 +1,7 @@
 """Local, rotating structured diagnostics. Never serialize credentials or chat data."""
 import contextlib
 import contextvars
-import app_time
+from qingbai_codex_backup.system import app_time
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -52,7 +52,7 @@ def configure(directory=None,version=None,settings=None):
     handler=RotatingFileHandler(_path,maxBytes=4*1024*1024,backupCount=3,encoding='utf-8',delay=False)
     handler.setFormatter(logging.Formatter('%(message)s'))
     _logger.addHandler(handler);_logger.setLevel(logging.INFO)
-    event('session.started',tool_version=version,python=sys.version.split()[0],platform=platform.platform(),pid=os.getpid(),app_directory=str(Path(__file__).parent))
+    event('session.started',tool_version=version,python=sys.version.split()[0],platform=platform.platform(),pid=os.getpid(),app_directory=str(Path(__file__).resolve().parents[2]))
     if warning:event('settings.timezone_invalid',message=warning,using=app_time.name())
     return _path
 
@@ -112,7 +112,7 @@ def runtime_context(home=None):
             result['config_modified_ns']=config.stat().st_mtime_ns
     except (OSError,ValueError,TypeError,AttributeError) as error:result['config_status']=type(error).__name__
     if result['registered_home']:
-        from fs_paths import display_path
+        from qingbai_codex_backup.system.fs_paths import display_path
         result['registered_home_matches_process']=os.path.normcase(os.path.abspath(display_path(result['registered_home'])))==os.path.normcase(os.path.abspath(effective))
     try:
         folder=effective/'.sandbox'
